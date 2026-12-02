@@ -84,6 +84,11 @@ Before executing any capture journey, run an alignment verification to guarantee
 
 See the reference blueprint: [swiftui-headless-capture-template.swift](references/swiftui-headless-capture-template.swift) for a complete, standalone headless macOS SwiftUI capture pipeline mapped to RFC #46 4-layer workspace directories (`.creative/inputs/screenshots/raw/` and `.creative/.cache/raw_scenes/`).
 
+### 3. Settled-State Capture & Cross-Locale Visual Parity Gate
+Wait for app launch transitions, splash fade-ins, and locale-switch redraws to settle completely before grabbing simulator or device screenshots.
+1. After capturing multiple locales of the same scene, inspect outputs side-by-side or compare frame luminance/saturation stats (`YAVG` / `SATAVG`) before importing into `creative.config.json`.
+2. Significant cross-locale brightness or saturation drift on identical UI screens indicates a mid-transition veil or mismatched Light/Dark appearance; wait longer and recapture rather than color-grading downstream.
+
 
 Do not claim success from a focused test alone when the product boundary requires a real window, device, permission, or cross-process interaction. Preserve raw captures; downstream design may frame or annotate them but must not alter their UI content.
 

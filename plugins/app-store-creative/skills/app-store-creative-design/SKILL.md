@@ -43,6 +43,11 @@ These layouts preserve the captured window's proportions without adding an
 artificial display bezel. Use side layouts for narrow floating panels and
 alternate composition across the deck. Other layouts keep their existing frames.
 
+### 1a. Mobile, Tablet, Duo, & App Clip Framing Integrity
+- For iOS, iPadOS, and iPhone Duo captures, preserve full screenshot integrity: place captures with `object-contain` inside a two-layer bezel (outer metallic chassis + opaque black inner display bezel) so light-mode screens stay sharply separated from titanium/light frames and system status bars remain completely legible.
+- Never render synthetic Dynamic Island, notch, status-bar, or home-indicator overlays on top of real simulator or device screenshots.
+- For `app_clip_header` (`1800x1200`), render at an exact `3:2` aspect ratio with zero cropping and no device bezel.
+
 ### 2. 3D Perspective, Spatial Dynamics, and Layout Rhythms
 
 Never output flat, zero-offset default cards when generating or recommending creative
