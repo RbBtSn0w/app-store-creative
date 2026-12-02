@@ -232,9 +232,19 @@ def resolve_platform_scope(config, platform=None, targets=None):
         for t in targets:
             if t not in all_targets:
                 raise ValueError('Choose a declared supported target')
-        inferred = {target_platform(t) for t in targets if target_platform(t) in VALID_PLATFORMS}
-        if len(inferred) == 1:
+        inferred = {target_platform(t) for t in targets}
+        if len(inferred) > 1:
+            raise ValueError(
+                "Selected targets span multiple platforms ("
+                + ", ".join(sorted(inferred))
+                + "); pass --platform and select targets for a single platform"
+            )
+        if inferred:
             plat = next(iter(inferred))
+            if plat not in VALID_PLATFORMS:
+                raise ValueError(
+                    f"Selected target platform '{plat}' is not an Apple publishing platform ({', '.join(VALID_PLATFORMS)})"
+                )
             plat_cfg = platforms_map.get(plat, {})
             if 'targets' in plat_cfg:
                 for t in targets:
@@ -242,12 +252,6 @@ def resolve_platform_scope(config, platform=None, targets=None):
                         raise ValueError(f"Target '{t}' does not belong to platform {plat}")
             version = plat_cfg.get('version') or publishing.get('version') or 'draft'
             return plat, list(targets), version, plat_cfg
-        if len(inferred) > 1:
-            raise ValueError(
-                "Selected targets span multiple platforms ("
-                + ", ".join(sorted(inferred))
-                + "); pass --platform and select targets for a single platform"
-            )
         plat = release_platform(config)
         version = publishing.get('version') or 'draft'
         return plat, list(targets), version, platforms_map.get(plat, {})

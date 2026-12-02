@@ -239,13 +239,33 @@ def _candidate_status_entry(core, candidate, run, validations):
             core._candidate(candidate['id'])
         except ValueError as error:
             validation = {**validation, 'status': 'STALE', 'errors': [str(error)]}
-    return {
+    run_target = run.get('target', {}) if isinstance(run.get('target'), dict) else {}
+    run_targets = run_target.get('targets')
+    run_locales = run_target.get('locales')
+    project_locales = list(core.config.get('project', {}).get('locales', ['en-US']))
+    partial_locales = isinstance(run_locales, list) and set(run_locales) != set(project_locales)
+    partial_targets = False
+    if isinstance(run_targets, list):
+        plat = run_target.get('platform')
+        full_targets = list(core.config.get('targets', ['iphone_6_9']))
+        if plat and (core.config.get('publishing', {}).get('platforms') or {}):
+            try:
+                _, full_targets, _, _ = contract.resolve_platform_scope(core.config, platform=plat)
+            except ValueError:
+                pass
+        partial_targets = set(run_targets) != set(full_targets)
+    scoped_export = partial_locales or partial_targets
+    entry = {
         'candidate_id': candidate['id'],
         'run_id': candidate['run_id'],
-        'platform': run.get('target', {}).get('platform'),
+        'platform': run_target.get('platform'),
         'validation': validation,
         'remote_verified': False,
+        'scoped_export': scoped_export,
     }
+    if run_targets is not None or run_locales is not None:
+        entry['scope'] = {k: v for k, v in (('targets', run_targets), ('locales', run_locales)) if v is not None}
+    return entry
 
 
 def latest(root, config_path=None, platform=None):
@@ -290,7 +310,10 @@ def latest(root, config_path=None, platform=None):
     candidate, run = max(filtered, key=lambda item: item[0]['created_at'])
     entry = _candidate_status_entry(core, candidate, run, validations)
     result = {'candidate_id': entry['candidate_id'], 'run_id': entry['run_id'],
-              'validation': entry['validation'], 'remote_verified': False}
+              'validation': entry['validation'], 'remote_verified': False,
+              'scoped_export': entry['scoped_export']}
+    if 'scope' in entry:
+        result['scope'] = entry['scope']
     if is_multi_platform:
         result['candidates_by_platform'] = candidates_by_platform
     return result

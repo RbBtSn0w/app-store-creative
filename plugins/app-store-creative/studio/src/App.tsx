@@ -73,6 +73,7 @@ export const App: React.FC = () => {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [status, setStatus] = useState<{ running?: boolean; completed?: number; total?: number; configRevision?: string; inputErrors?: string[]; candidate_id?: string | null; run_id?: string;
+    scoped_export?: boolean; scope?: { targets?: string[]; locales?: string[] };
     validation?: { status: string; errors: string[]; assets_count: number; assets: Record<string, unknown> } | null }>({});
   const [workspaceMode, setWorkspaceMode] = useState<'canvas' | 'lifecycle'>('canvas');
   const [canvasNarrowTab, setCanvasNarrowTab] = useState<'cards' | 'canvas' | 'inspector'>('canvas');
@@ -236,7 +237,8 @@ export const App: React.FC = () => {
         scope, target, locale,
         ...(plat ? { platform: plat } : {}),
       }, revision.current, 30 * 60 * 1000);
-      setStatus({ validation: body.validation, candidate_id: body.result?.candidate_id, run_id: body.result?.run_id });
+      setStatus({ validation: body.validation, candidate_id: body.result?.candidate_id, run_id: body.result?.run_id,
+        scoped_export: scope === 'selected' });
       if (!body.ok) throw new Error(body.result?.errors?.join('\n') || 'Export needs attention');
       setNotice(scope === 'selected' ? 'Selected set exported. Full release verification is shown separately.' : 'Full matrix exported. Review the verification result.');
     } catch (reason) { setError((reason as Error).message); }
@@ -285,12 +287,14 @@ export const App: React.FC = () => {
   const inherited = locale !== defaultLocale && (!Object.hasOwn(fields, 'headline') || (resolved?.layout !== 'pure_text' && !Object.hasOwn(fields, 'screenshot')));
   const errors = status.validation?.errors || [];
   const layoutErrors = visibleCards.some(card => !!layoutFindings[`${target}/${locale}/${card.id}`]);
-  const checked = !layoutErrors && !dirty && !busy && !error && status.configRevision === revision.current && status.validation?.status === 'PASS';
+  const passed = !layoutErrors && !dirty && !busy && !error && status.configRevision === revision.current && status.validation?.status === 'PASS';
+  const scopedChecked = passed && status.scoped_export === true;
+  const checked = passed && !status.scoped_export;
   const verified = checked && config.studio?.requireExportEvidence === true;
   const policyChecked = checked && !config.studio?.requireExportEvidence;
   const total = config.targets.reduce((sum, item) => sum + cardsForTarget(config, item).length, 0) * (config.project.locales?.length || 1);
   const stateLabel = releaseState({ hasCards: !!config.cards.length, dirty, saving, busy,
-    exporting: operation === 'export', verified, policyChecked, error: !!error, inputsChecked: status.inputErrors !== undefined,
+    exporting: operation === 'export', verified, policyChecked, scopedChecked, error: !!error, inputsChecked: status.inputErrors !== undefined,
     inputsMissing: !!status.inputErrors?.length, layoutErrors }) +
     (busy && status.total ? ` · ${status.completed || 0}/${status.total}` : '');
   const mutate = (change: Parameters<typeof updateVariant>[4]) => { if (active) edit(current => updateVariant(current, active.id, target, locale, change)); };
@@ -480,7 +484,7 @@ export const App: React.FC = () => {
                 </div>
                 <button disabled={busy || saving} onClick={() => { void refreshStatus(); }} className="text-xs">Check current files</button>
               </div>
-              <p className="text-sm text-white/60 my-3">{verified ? 'All declared assets passed local checks. See publication verification for upload status.' : policyChecked ? 'Candidate checks passed under this project’s policy. Rendering evidence is not required by the current policy.' : 'Export and verify the full matrix before preparing a store handoff.'} Each export is saved as a separate production attempt in the configured workspace.</p>
+              <p className="text-sm text-white/60 my-3">{verified ? 'All declared assets passed local checks. See publication verification for upload status.' : policyChecked ? 'Candidate checks passed under this project’s policy. Rendering evidence is not required by the current policy.' : scopedChecked ? 'Checks passed for the exported selection only. Export the full matrix before sealing a release.' : 'Export and verify the full matrix before preparing a store handoff.'} Each export is saved as a separate production attempt in the configured workspace.</p>
               {!config.studio?.requireExportEvidence && <button disabled={busy || saving} onClick={() => {
                 edit(current => ({ ...current, project: { ...current.project, id: current.project.id || 'my-app' }, studio: { ...current.studio, requireExportEvidence: true } }));
                 if (!config.project.id || !config.project.name || !config.project.bundleId) setCreating(true);

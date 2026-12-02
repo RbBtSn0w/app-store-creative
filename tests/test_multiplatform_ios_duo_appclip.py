@@ -1363,6 +1363,105 @@ class CodeReviewRegressionTests(unittest.TestCase):
         self.assertNotIn("en-US/iphone_6_9/mac_hero.png", binding["assets"]["original"])
         self.assertEqual(set(handoff["policy"]["targets"]), {"iphone_6_9"})
 
+    def test_pr77_codex_round3_regressions(self):
+        import ppo_assessment
+
+        cap_ios = self.root / "cap_ios3.png"
+        cap_mac = self.root / "cap_mac3.png"
+        create_mock_png(cap_ios, 1320, 2868)
+        create_mock_png(cap_mac, 2880, 1800)
+
+        # 1. PRRT_kwDOTzg--86-rnMc: reproduction_project prunes cards outside measured targets
+        rel_dir = self.root / "rel3/app-r3/IOS/1.0/del-r3"
+        (rel_dir / "recipe/inputs").mkdir(parents=True)
+        cap_sha = studio_contract.digest(cap_ios.read_bytes())
+        (rel_dir / "recipe/inputs/cap_ios3.png").write_bytes(cap_ios.read_bytes())
+        (rel_dir / "manifest.json").write_text(json.dumps({
+            "recipe_inputs": [{"path": "recipe/inputs/cap_ios3.png", "sha256": cap_sha}]
+        }))
+        uni_scoped_cfg = {
+            "project": {"id": "app-r3", "name": "R3", "bundleId": "com.example.r3", "defaultLocale": "en-US", "locales": ["en-US", "zh-Hans"]},
+            "targets": ["iphone_6_9", "mac_16_10"],
+            "publishing": {
+                "platforms": {
+                    "IOS": {"appId": "111", "version": "1.0", "targets": ["iphone_6_9"]},
+                    "MAC_OS": {"appId": "222", "version": "2.0", "targets": ["mac_16_10"]},
+                }
+            },
+            "storage": {"releaseRoot": "rel3", "publicationRoot": "pub3"},
+            "archivePolicy": {"schema_version": 1, "mediaMode": "git"},
+            "artifactPolicy": {"schema_version": 1, "mediaBudgetBytes": 1073741824},
+            "theme": {"background": {"type": "solid", "colors": ["#000000"]}},
+            "cards": [
+                {"id": "ios_only", "headline": "iOS", "screenshot": "cap_ios3.png", "targets": ["iphone_6_9"]},
+                {"id": "shared_both", "headline": "Shared", "screenshot": "cap_ios3.png", "targets": ["iphone_6_9", "mac_16_10"]},
+                {"id": "mac_only", "headline": "Mac", "screenshot": "cap_mac3.png", "targets": ["mac_16_10"]},
+            ],
+        }
+        _, repro_cfg_path = ppo_assessment.reproduction_project(
+            self.root,
+            uni_scoped_cfg,
+            {
+                "project": {"id": "app-r3", "platform": "IOS", "version": "1.0"},
+                "selected_delivery": "del-r3",
+                "selected_treatment": "t1",
+                "measured_scope": {"targets": ["iphone_6_9"], "locales": ["en-US"]},
+            },
+            uni_scoped_cfg,
+            execute=True,
+        )
+        repro_cfg = json.loads(repro_cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual([c["id"] for c in repro_cfg["cards"]], ["ios_only", "shared_both"])
+        self.assertEqual(repro_cfg["cards"][1]["targets"], ["iphone_6_9"])
+        studio_contract.check_config(repro_cfg)
+
+        # 2. PRRT_kwDOTzg--86-rnMp: resolve_platform_scope rejects Google Play targets mixed or alone
+        gp_mixed = {
+            **uni_scoped_cfg,
+            "targets": ["iphone_6_9", "mac_16_10", "google_play_phone"],
+        }
+        with self.assertRaisesRegex(ValueError, "multiple platforms"):
+            studio_contract.resolve_platform_scope(gp_mixed, targets=["iphone_6_9", "google_play_phone"])
+        with self.assertRaisesRegex(ValueError, "not an Apple publishing platform"):
+            studio_contract.resolve_platform_scope(gp_mixed, targets=["google_play_phone"])
+
+        # 3. PRRT_kwDOTzg--86-rnMj: production_lifecycle.latest exposes partial export scope accurately
+        cfg_path = self.root / "creative.r3.json"
+        cfg_obj_min = {
+            **uni_scoped_cfg,
+            "cards": [{"id": "ios_only", "headline": "iOS", "screenshot": "cap_ios3.png", "targets": ["iphone_6_9"]},
+                      {"id": "mac_only", "headline": "Mac", "screenshot": "cap_mac3.png", "targets": ["mac_16_10"]}],
+            "localizations": {"zh-Hans": {"ios_only": {"headline": "中文", "screenshot": "cap_ios3.png"},
+                                          "mac_only": {"headline": "中文", "screenshot": "cap_mac3.png"}}},
+        }
+        cfg_path.write_text(json.dumps(cfg_obj_min), encoding="utf-8")
+
+        def fake_partial_export(repo_root, config_path=None, output_dir=None, targets=None, locales=None, progress=None, expected_revision=None):
+            out = Path(output_dir)
+            artifacts = []
+            for loc in (locales or ["en-US", "zh-Hans"]):
+                rel = f"{loc}/iphone_6_9/ios_only.png"
+                create_mock_png(out / rel, 1320, 2868)
+                artifacts.append({
+                    "card_id": "ios_only", "target": "iphone_6_9", "locale": loc,
+                    "path": str(out / rel), "name": rel, "browser_identity": {"status": "MOCK"},
+                })
+            return {"status": "PASS", "errors": [], "total_rendered": len(artifacts), "artifacts": artifacts}
+
+        with mock.patch("export_engine.run_export", side_effect=fake_partial_export):
+            partial = production_lifecycle.produce(self.root, cfg_path, platform="IOS", locales=["en-US"])
+        self.assertEqual(partial["status"], "PASS", partial.get("validation"))
+        latest_partial = production_lifecycle.latest(self.root, cfg_path, platform="IOS")
+        self.assertTrue(latest_partial["scoped_export"])
+        self.assertEqual(latest_partial["scope"], {"targets": ["iphone_6_9"], "locales": ["en-US"]})
+
+        with mock.patch("export_engine.run_export", side_effect=fake_partial_export):
+            full_ios = production_lifecycle.produce(self.root, cfg_path, platform="IOS")
+        self.assertEqual(full_ios["status"], "PASS", full_ios.get("validation"))
+        latest_full = production_lifecycle.latest(self.root, cfg_path, platform="IOS")
+        self.assertFalse(latest_full["scoped_export"])
+        self.assertNotIn("locales", latest_full.get("scope", {}))
+
 
 if __name__ == "__main__":
     unittest.main()

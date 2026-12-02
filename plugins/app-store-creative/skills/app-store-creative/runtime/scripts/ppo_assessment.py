@@ -339,6 +339,16 @@ def reproduction_project(root, config, result, derived, execute):
     for localization in recipe.get('localizations', {}).values():
         localization.pop('previewVideo', None)
     recipe['targets'] = scope['targets']
+    scope_targets = list(scope['targets'])
+    pruned_cards = []
+    for card in recipe.get('cards', []):
+        if 'targets' in card:
+            matched_targets = [t for t in card['targets'] if t in scope_targets]
+            if not matched_targets:
+                continue
+            card = {**card, 'targets': matched_targets}
+        pruned_cards.append(card)
+    recipe['cards'] = pruned_cards
     publishing = recipe.get('publishing')
     if isinstance(publishing, dict) and isinstance(publishing.get('platforms'), dict):
         plat_key = str(project.get('platform') or '').upper()
