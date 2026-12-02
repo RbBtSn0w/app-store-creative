@@ -110,4 +110,49 @@ it('renders export container directly at base canvas dimensions without scale tr
   expect(markup).not.toContain('transform:scale');
 });
 
+describe('landscape, iPhone Duo, and App Clip card layouts', () => {
+  it('renders landscape_hero and landscape_left/right at exact base canvas dimensions', () => {
+    const theme = { background: { type: 'solid' as const, colors: ['#111'] } };
+    const hero = renderToStaticMarkup(
+      <CardView card={{ id: 'land-hero', headline: 'Play in landscape', screenshot: '/land.png', layout: 'landscape_hero' }}
+        index={0} target="iphone_6_9_landscape" theme={theme} isExport />
+    );
+    expect(hero).toContain('width:956px;height:440px');
+    expect(hero).toContain('data-device-family="iphone_landscape"');
+
+    const sideLeft = renderToStaticMarkup(
+      <CardView card={{ id: 'land-left', headline: 'Split keys', screenshot: '/ipad.png', layout: 'landscape_left' }}
+        index={0} target="ipad_13_landscape" theme={theme} isExport />
+    );
+    expect(sideLeft).toContain('width:688px;height:516px');
+    expect(sideLeft).toContain('flex-row items-center');
+    expect(sideLeft).toContain('data-device-family="ipad_landscape"');
+
+    const sideRight = renderToStaticMarkup(
+      <CardView card={{ id: 'land-right', headline: 'Unfold story', screenshot: '/duo.png', layout: 'landscape_right' }}
+        index={0} target="iphone_duo_inner_landscape" theme={theme} isExport />
+    );
+    expect(sideRight).toContain('width:951px;height:669px');
+    expect(sideRight).toContain('flex-row-reverse items-center');
+    expect(sideRight).toContain('data-device-family="iphone_duo_inner"');
+  });
+
+  it('renders app_clip_banner at exact 600x400 base canvas for 1800x1200 export and compact watch_ultra card', () => {
+    const markup = renderToStaticMarkup(
+      <CardView card={{ id: 'clip', headline: 'Instant App Clip', screenshot: '/clip.png' }}
+        index={0} target="app_clip_header" theme={{ background: { type: 'solid', colors: ['#111'] } }} isExport />
+    );
+    expect(markup).toContain('width:600px;height:400px');
+    expect(markup).toContain('data-device-family="app_clip"');
+    expect(markup).toContain('width:390px;height:260px');
+
+    const watchMarkup = renderToStaticMarkup(
+      <CardView card={{ id: 'watch', headline: 'Glanceable', screenshot: '/watch.png' }}
+        index={0} target="watch_ultra" theme={{ background: { type: 'solid', colors: ['#111'] } }} isExport />
+    );
+    expect(watchMarkup).toContain('width:205px;height:251px');
+    expect(watchMarkup).toContain('data-device-family="watch_ultra"');
+  });
+});
+
 

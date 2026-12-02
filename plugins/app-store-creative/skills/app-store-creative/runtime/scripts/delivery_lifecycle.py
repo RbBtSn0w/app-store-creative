@@ -95,7 +95,7 @@ def portable_recipe(config, input_names):
     _verify_portable_recipe(config)
     def rewrite(value):
         if isinstance(value, dict):
-            return {key: ('inputs/' + item.lstrip('/') if key in ('screenshot', 'source', 'imageUrl')
+            return {key: ('inputs/' + item.lstrip('/') if key in ('screenshot', 'source', 'imageUrl', 'audioSource', 'audio_source')
                          and isinstance(item, str) and item.lstrip('/') in input_names else rewrite(item))
                     for key, item in value.items()}
         if isinstance(value, list):
@@ -224,25 +224,21 @@ def verify_archive(package, expected_sha256=None):
     require_media_budget(recipe_config)
     if manifest.get('archive_policy') != archive_policy:
         raise ValueError('Manifest archive policy differs from recipe declaration')
-    _, findings = studio_contract.input_hashes(package / 'recipe', recipe_config)
-    preview = recipe_config.get('previewVideo', {})
-    localizations = recipe_config.get('localizations', {})
-    locale_sources = []
-    if isinstance(localizations, dict):
-        for locale, l_cfg in localizations.items():
-            if isinstance(l_cfg, dict) and 'previewVideo' in l_cfg:
-                src = l_cfg['previewVideo'].get('source')
-                if src:
-                    locale_sources.append(src)
-    if locale_sources:
-        for src in locale_sources:
+    scoped_targets = manifest.get('target', {}).get('targets') if isinstance(manifest.get('target'), dict) else None
+    _, findings = studio_contract.input_hashes(package / 'recipe', recipe_config, targets=scoped_targets)
+    import video_engine
+    preview_entries = video_engine.resolve_preview_entries(recipe_config, targets=scoped_targets)
+    for entry in preview_entries:
+        src = entry['config'].get('source')
+        if src:
             source = relative_name(src)
             if 'recipe/' + source not in names:
                 findings.append(f'Missing preview recipe source: {source}')
-    elif preview.get('enabled') and preview.get('source'):
-        source = relative_name(preview.get('source', ''))
-        if 'recipe/' + source not in names:
-            findings.append('Missing preview recipe source')
+        audio_src = entry['config'].get('audioSource') or entry['config'].get('audio_source')
+        if audio_src:
+            audio_source = relative_name(audio_src)
+            if 'recipe/' + audio_source not in names:
+                findings.append(f'Missing preview recipe audio source: {audio_source}')
     if findings:
         raise ValueError('Archive recipe integrity: ' + '; '.join(findings))
     return {'package_verified': True, 'recipe_verified': True, 'provenance_verified': True, 'manifest_sha256': sha,
@@ -250,12 +246,12 @@ def verify_archive(package, expected_sha256=None):
 
 
 def media_changes(previous, current, previous_config, current_config, destination):
-    from studio_contract import resolve_card
+    from studio_contract import cards_for_target, resolve_card
     def placements(config):
         result = {}
         for locale in config['project'].get('locales', ['en-US']):
             for target in config.get('targets', ['iphone_6_9']):
-                for index, card in enumerate(config['cards'], 1):
+                for index, card in enumerate(cards_for_target(config, target), 1):
                     resolved, _ = resolve_card(config, card, target, locale)
                     result[f"{locale}/{target}/{card['id']}.png"] = (index, resolved)
         return result
@@ -643,30 +639,20 @@ class DeliveryOperations:
                 media, recipe, closure = self._materialize(candidate, directory)
                 cfg = recipe / 'creative.config.json'; cfg.write_bytes(canonical(run['config']))
                 errors = []
-                expected = set(validator.declared_screenshots(run['config']))
-                preview_cfg = run['config'].get('previewVideo', {})
-                localizations = run['config'].get('localizations', {})
-                locale_previews = []
-                if isinstance(localizations, dict):
-                    for locale, l_cfg in localizations.items():
-                        if isinstance(l_cfg, dict) and 'previewVideo' in l_cfg:
-                            lp = l_cfg['previewVideo']
-                            if lp.get('source') or preview_cfg.get('source'):
-                                locale_previews.append(locale)
-                if locale_previews:
-                    for locale in locale_previews:
-                        expected.add(f'{locale}/preview/app_preview.mp4')
-                        lp = {**preview_cfg, **localizations[locale].get('previewVideo', {})}
-                        if (lp.get('posterRequired', False)
-                                or any(closure[item]['role'] == 'poster'
-                                       and closure[item]['logical_path'] == f'{locale}/preview/poster.png'
-                                       for item in candidate['artifacts'])):
-                            expected.add(f'{locale}/preview/poster.png')
-                elif preview_cfg.get('enabled'):
-                    expected.add('preview/app_preview.mp4')
-                    if (preview_cfg.get('posterRequired', False)
-                            or any(closure[item]['role'] == 'poster' for item in candidate['artifacts'])):
-                        expected.add('preview/poster.png')
+                scoped_targets = run.get('target', {}).get('targets') if isinstance(run.get('target'), dict) else None
+                scoped_locales = run.get('target', {}).get('locales') if isinstance(run.get('target'), dict) else None
+                expected = set(validator.declared_screenshots(run['config'], targets=scoped_targets, locales=scoped_locales))
+                import video_engine
+                for entry in video_engine.resolve_preview_entries(
+                    run['config'], targets=scoped_targets, locales=scoped_locales
+                ):
+                    expected.add(entry['logical_path'])
+                    epv = entry['config']
+                    if (epv.get('posterRequired', False)
+                            or any(closure[item]['role'] == 'poster'
+                                   and closure[item]['logical_path'] == entry['poster_path']
+                                   for item in candidate['artifacts'])):
+                        expected.add(entry['poster_path'])
                 selected = {closure[item]['logical_path'] for item in candidate['artifacts']}
                 for missing in sorted(expected - selected):
                     errors.append(f'Missing declared output: {missing}')
@@ -689,7 +675,14 @@ class DeliveryOperations:
                     if not record['inputs']:
                         errors.append(f'Missing source provenance: {record["logical_path"]}')
                 with contextlib.redirect_stdout(io.StringIO()):
-                    probe = validator.run_validation(recipe, cfg, media, allow_silent_audio=allow_silent_audio)
+                    val_kwargs = {}
+                    if scoped_targets is not None:
+                        val_kwargs['targets'] = scoped_targets
+                    if scoped_locales is not None:
+                        val_kwargs['locales'] = scoped_locales
+                    probe = validator.run_validation(
+                        recipe, cfg, media, allow_silent_audio=allow_silent_audio, **val_kwargs
+                    )
                 errors.extend(probe['errors'])
                 # Recheck producer bytes after inspecting the materialized copy.
                 self._closure(candidate['artifacts'])
@@ -746,9 +739,15 @@ class DeliveryOperations:
             require_media_budget(run['config'])
             if parent_revision:
                 parent = self._read('deliveries', parent_revision)
-                if parent['project_id'] != run['config']['project']['id'] or parent['target'] != run['target']:
+                if (parent['project_id'] != run['config']['project']['id']
+                        or parent['target'].get('platform') != run['target'].get('platform')
+                        or parent['target'].get('version') != run['target'].get('version')):
                     raise ValueError('Parent revision belongs to a different release')
             target = run['target']; project = safe_id(run['config']['project']['id'])
+            scoped_locales = target.get('locales') if isinstance(target, dict) else None
+            project_locales = run['config'].get('project', {}).get('locales', ['en-US'])
+            if scoped_locales and set(scoped_locales) != set(project_locales):
+                raise ValueError('Cannot seal a partial-locale candidate; export all project locales for this platform')
             platform = safe_id(target['platform']); version = relative_name(target['version'])
             if '/' in version:
                 raise ValueError('Version must be one portable path component')

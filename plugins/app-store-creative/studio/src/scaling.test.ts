@@ -50,4 +50,39 @@ describe('CardView layout scaling calculations for targets', () => {
       expect(Math.round(params.baseCanvasHeight * params.exportScale)).toBe(params.physicalHeight);
     }
   });
+
+  it('supports landscape iPhone/iPad, all 4 iPhone Duo sizes, and App Clip header card with zero rounding drift', () => {
+    const iphoneLand = getTargetScalingInfo('iphone_6_9_landscape');
+    expect(iphoneLand).toMatchObject({
+      baseCanvasWidth: 956, baseCanvasHeight: 440, exportScale: 3, physicalWidth: 2868, physicalHeight: 1320, isLandscape: true,
+    });
+
+    const ipadLand = getTargetScalingInfo('ipad_13_landscape');
+    expect(ipadLand).toMatchObject({
+      baseCanvasWidth: 688, baseCanvasHeight: 516, exportScale: 4, physicalWidth: 2752, physicalHeight: 2064, isLandscape: true, isTablet: true,
+    });
+
+    const duoOuter = getTargetScalingInfo('iphone_duo_outer');
+    expect(duoOuter).toMatchObject({
+      baseCanvasWidth: 466, baseCanvasHeight: 678, exportScale: 3, physicalWidth: 1398, physicalHeight: 2034, isDuoOuter: true, isLandscape: false,
+    });
+    const duoOuterLand = getTargetScalingInfo('iphone_duo_outer_landscape');
+    expect(duoOuterLand).toMatchObject({
+      baseCanvasWidth: 678, baseCanvasHeight: 466, exportScale: 3, physicalWidth: 2034, physicalHeight: 1398, isDuoOuter: true, isLandscape: true,
+    });
+
+    const duoInner = getTargetScalingInfo('iphone_duo_inner');
+    expect(duoInner).toMatchObject({
+      baseCanvasWidth: 669, baseCanvasHeight: 951, exportScale: 3, physicalWidth: 2007, physicalHeight: 2853, isDuoInner: true, isLandscape: false,
+    });
+    const duoInnerLand = getTargetScalingInfo('iphone_duo_inner_landscape');
+    expect(duoInnerLand).toMatchObject({
+      baseCanvasWidth: 951, baseCanvasHeight: 669, exportScale: 3, physicalWidth: 2853, physicalHeight: 2007, isDuoInner: true, isLandscape: true,
+    });
+
+    const appClip = getTargetScalingInfo('app_clip_header');
+    expect(appClip).toMatchObject({
+      baseCanvasWidth: 600, baseCanvasHeight: 400, exportScale: 3, physicalWidth: 1800, physicalHeight: 1200, isAppClip: true, isLandscape: true,
+    });
+  });
 });

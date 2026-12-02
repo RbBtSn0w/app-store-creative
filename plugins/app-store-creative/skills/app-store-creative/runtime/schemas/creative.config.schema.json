@@ -77,11 +77,22 @@
         "type": "string",
         "enum": [
           "iphone_6_9",
+          "iphone_6_9_landscape",
           "iphone_6_7",
+          "iphone_6_7_landscape",
           "iphone_6_5",
+          "iphone_6_5_landscape",
           "iphone_5_5",
+          "iphone_5_5_landscape",
+          "iphone_duo_outer",
+          "iphone_duo_outer_landscape",
+          "iphone_duo_inner",
+          "iphone_duo_inner_landscape",
           "ipad_13",
+          "ipad_13_landscape",
           "ipad_12_9",
+          "ipad_12_9_landscape",
+          "app_clip_header",
           "mac_16_10",
           "watch_ultra",
           "google_play_phone",
@@ -238,7 +249,11 @@
               "feature_graphic_banner",
               "mac_native_hero",
               "mac_native_left",
-              "mac_native_right"
+              "mac_native_right",
+              "landscape_hero",
+              "landscape_left",
+              "landscape_right",
+              "app_clip_banner"
             ],
             "default": "phone_bottom"
           },
@@ -297,17 +312,62 @@
               }
             }
           },
+          "targets": {
+            "type": "array",
+            "description": "Optional list of target form factors this card applies to (defaults to all declared project targets).",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "iphone_6_9",
+                "iphone_6_9_landscape",
+                "iphone_6_7",
+                "iphone_6_7_landscape",
+                "iphone_6_5",
+                "iphone_6_5_landscape",
+                "iphone_5_5",
+                "iphone_5_5_landscape",
+                "iphone_duo_outer",
+                "iphone_duo_outer_landscape",
+                "iphone_duo_inner",
+                "iphone_duo_inner_landscape",
+                "ipad_13",
+                "ipad_13_landscape",
+                "ipad_12_9",
+                "ipad_12_9_landscape",
+                "app_clip_header",
+                "mac_16_10",
+                "watch_ultra",
+                "google_play_phone",
+                "google_play_tablet_7",
+                "google_play_tablet_10",
+                "google_play_feature_graphic"
+              ]
+            }
+          },
           "variants": {
             "type": "object",
             "description": "Additive target-specific capture/layout overrides. Target localization overrides project localization.",
             "propertyNames": {
               "enum": [
                 "iphone_6_9",
+                "iphone_6_9_landscape",
                 "iphone_6_7",
+                "iphone_6_7_landscape",
                 "iphone_6_5",
+                "iphone_6_5_landscape",
                 "iphone_5_5",
+                "iphone_5_5_landscape",
+                "iphone_duo_outer",
+                "iphone_duo_outer_landscape",
+                "iphone_duo_inner",
+                "iphone_duo_inner_landscape",
                 "ipad_13",
+                "ipad_13_landscape",
                 "ipad_12_9",
+                "ipad_12_9_landscape",
+                "app_clip_header",
                 "mac_16_10",
                 "watch_ultra",
                 "google_play_phone",
@@ -347,7 +407,11 @@
                     "feature_graphic_banner",
                     "mac_native_hero",
                     "mac_native_left",
-                    "mac_native_right"
+                    "mac_native_right",
+                    "landscape_hero",
+                    "landscape_left",
+                    "landscape_right",
+                    "app_clip_banner"
                   ],
                   "default": "phone_bottom"
                 },
@@ -420,6 +484,64 @@
         },
         "versionId": {
           "type": "string"
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "IOS",
+            "MAC_OS",
+            "TV_OS",
+            "VISION_OS"
+          ]
+        },
+        "uploadMethod": {
+          "type": "string",
+          "enum": [
+            "screenshot-sets",
+            "asset-library"
+          ]
+        },
+        "platforms": {
+          "type": "object",
+          "description": "Per-platform publishing scopes for universal apps (keys: IOS, MAC_OS, TV_OS, VISION_OS).",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "IOS",
+              "MAC_OS",
+              "TV_OS",
+              "VISION_OS"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "appId": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "versionId": {
+                "type": "string"
+              },
+              "uploadMethod": {
+                "type": "string",
+                "enum": [
+                  "screenshot-sets",
+                  "asset-library"
+                ]
+              },
+              "targets": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/targetDevice"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -434,6 +556,18 @@
         "source": {
           "type": "string",
           "description": "Relative path to raw screen recording"
+        },
+        "audioSource": {
+          "type": "string",
+          "description": "Optional relative path to separate narration/BGM audio track"
+        },
+        "audio_source": {
+          "type": "string",
+          "description": "Snake-case alias for optional relative path to narration/BGM audio track"
+        },
+        "allowSilentAudio": {
+          "type": "boolean",
+          "default": false
         },
         "locales": {
           "type": "array",
@@ -489,14 +623,56 @@
               "default": true
             }
           }
+        },
+        "targets": {
+          "type": "object",
+          "description": "Per-target App Preview video overrides producing {locale}/{target}/preview/app_preview.mp4.",
+          "propertyNames": {
+            "$ref": "#/$defs/targetDevice"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "source": { "type": "string" },
+              "audioSource": { "type": "string" },
+              "audio_source": { "type": "string" },
+              "allowSilentAudio": { "type": "boolean" },
+              "locales": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string" }
+              },
+              "posterFrameTimeCode": { "type": "string" },
+              "fps": { "type": "number" },
+              "duration": { "type": "number" },
+              "posterRequired": { "type": "boolean" },
+              "orientation": { "type": "string", "enum": ["portrait", "landscape"] },
+              "width": { "type": "integer" },
+              "height": { "type": "integer" },
+              "audio": {
+                "type": "object",
+                "properties": {
+                  "required": { "type": "boolean" },
+                  "addSilentTrackIfMissing": { "type": "boolean" }
+                }
+              }
+            }
+          }
         }
       }
     },
     "localizations": {
       "type": "object",
-      "description": "Localized copy and optional source capture: locale -> card_id -> { headline, subheadline, screenshot }",
+      "description": "Localized copy, optional source capture, and per-locale previewVideo overrides",
       "additionalProperties": {
         "type": "object",
+        "properties": {
+          "previewVideo": {
+            "$ref": "#/properties/previewVideo"
+          }
+        },
         "additionalProperties": {
           "type": "object",
           "properties": {
@@ -745,6 +921,36 @@
           }
         }
       }
+    }
+  },
+  "$defs": {
+    "targetDevice": {
+      "type": "string",
+      "enum": [
+        "iphone_6_9",
+        "iphone_6_9_landscape",
+        "iphone_6_7",
+        "iphone_6_7_landscape",
+        "iphone_6_5",
+        "iphone_6_5_landscape",
+        "iphone_5_5",
+        "iphone_5_5_landscape",
+        "iphone_duo_outer",
+        "iphone_duo_outer_landscape",
+        "iphone_duo_inner",
+        "iphone_duo_inner_landscape",
+        "ipad_13",
+        "ipad_13_landscape",
+        "ipad_12_9",
+        "ipad_12_9_landscape",
+        "app_clip_header",
+        "mac_16_10",
+        "watch_ultra",
+        "google_play_phone",
+        "google_play_tablet_7",
+        "google_play_tablet_10",
+        "google_play_feature_graphic"
+      ]
     }
   }
 }

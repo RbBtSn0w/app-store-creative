@@ -52,8 +52,20 @@ export const CardView: React.FC<CardViewProps> = ({
   const headline = localizedText?.headline ?? card.headline;
   const subheadline = localizedText?.subheadline ?? card.subheadline;
   const layout = card.layout || defaultCardLayout(target);
+  const {
+    baseCanvasWidth,
+    baseCanvasHeight,
+    isMac,
+    isLandscape,
+    isAppClip,
+  } = getTargetScalingInfo(target);
   const isNativeMac = target.startsWith('mac_') && layout.startsWith('mac_native_');
   const isNativeSide = isNativeMac && layout !== 'mac_native_hero';
+  const isWatch = target.startsWith('watch_');
+  const isLandscapeSide = isLandscape && !isMac && (layout === 'landscape_left' || layout === 'landscape_right');
+  const isSideLayout = isNativeSide || isLandscapeSide;
+  const isLandscapeHero = isLandscape && !isMac && !isSideLayout && !isAppClip;
+  const isAppClipBanner = isAppClip || layout === 'app_clip_banner';
 
   // Resolve theme with style preset if specified
   const preset = theme.stylePreset && (theme.stylePreset in STYLE_PRESETS)
@@ -110,6 +122,13 @@ export const CardView: React.FC<CardViewProps> = ({
         return target.startsWith('mac_') ? 'flex-row items-center justify-between px-8 gap-8' : 'justify-between items-center';
       case 'mac_native_right':
         return target.startsWith('mac_') ? 'flex-row-reverse items-center justify-between px-8 gap-8' : 'justify-between items-center';
+      case 'landscape_left':
+        return isLandscape && !isMac ? 'flex-row items-center justify-between px-8 gap-6' : 'justify-between items-center';
+      case 'landscape_right':
+        return isLandscape && !isMac ? 'flex-row-reverse items-center justify-between px-8 gap-6' : 'justify-between items-center';
+      case 'app_clip_banner':
+      case 'landscape_hero':
+        return 'justify-between items-center';
       case 'phone_center':
         return 'justify-center items-center py-8';
       case 'phone_bleed':
@@ -128,19 +147,12 @@ export const CardView: React.FC<CardViewProps> = ({
   // Calculate layout-specific default 3D offsets if not explicitly set
   const computedOffset = {
     x: card.deviceOffset?.x ?? 0,
-    y: card.deviceOffset?.y ?? (target.startsWith('mac_') ? 0 : layout === 'phone_floating_isometric' ? 40 : 25),
+    y: card.deviceOffset?.y ?? ((isMac || isWatch || isLandscape || isAppClipBanner) ? 0 : layout === 'phone_floating_isometric' ? 40 : 25),
     scale: card.deviceOffset?.scale ?? (layout === 'phone_perspective_hero' ? 1.08 : 1),
     rotate: card.deviceOffset?.rotate ?? (layout === 'phone_floating_isometric' ? -6 : 0),
     rotateX: card.deviceOffset?.rotateX ?? (layout === 'phone_floating_isometric' ? 14 : layout === 'phone_perspective_hero' ? 18 : 0),
     rotateY: card.deviceOffset?.rotateY ?? (layout === 'phone_floating_isometric' ? -12 : 0),
   };
-
-  // Compute virtual base canvas dimensions and physical export scale factor
-  const {
-    baseCanvasWidth,
-    baseCanvasHeight,
-    isMac,
-  } = getTargetScalingInfo(target);
 
   // Only shared backgrounds span the deck; explicit per-card backgrounds stay local.
   const trackLength = Number.isFinite(totalCards) ? Math.max(1, Math.floor(totalCards)) : 1;
@@ -152,7 +164,7 @@ export const CardView: React.FC<CardViewProps> = ({
       ref={preview}
       data-card-id={card.id}
       data-card-index={index}
-      className={`relative flex ${isFeatureGraphic ? 'flex-row items-center justify-between p-8' : isNativeSide ? '' : 'flex-col'} overflow-hidden text-center select-none shadow-2xl transition-all duration-300 ${
+      className={`relative flex ${isFeatureGraphic ? 'flex-row items-center justify-between p-8' : isSideLayout ? '' : 'flex-col'} overflow-hidden text-center select-none shadow-2xl transition-all duration-300 ${
         isExport ? '' : 'rounded-[32px] ring-1 ring-white/10'
       } ${getLayoutClasses()}`}
       style={{
@@ -178,12 +190,12 @@ export const CardView: React.FC<CardViewProps> = ({
       </div>
 
       {/* Top Marketing Copy Section */}
-      <div data-copy-region className={`relative z-20 ${isNativeSide ? 'text-left w-[240px] shrink-0' : isFeatureGraphic ? 'text-left max-w-[50%] px-4' : isMac ? 'pt-5 px-6 pb-2 max-w-[90%] mx-auto flex flex-col items-center' : 'pt-12 px-6 pb-4 max-w-[90%] mx-auto flex flex-col items-center'}`}>
+      <div data-copy-region className={`relative z-20 ${isSideLayout ? 'text-left w-[240px] shrink-0' : isFeatureGraphic ? 'text-left max-w-[50%] px-4' : isWatch ? 'pt-2 px-3 pb-1 max-w-[95%] mx-auto flex flex-col items-center' : (isMac || isLandscapeHero || isAppClipBanner) ? 'pt-5 px-6 pb-2 max-w-[90%] mx-auto flex flex-col items-center' : 'pt-12 px-6 pb-4 max-w-[90%] mx-auto flex flex-col items-center'}`}>
         <h2
           contentEditable={!isExport && !!onUpdateText}
           suppressContentEditableWarning
           onBlur={(e) => onUpdateText?.('headline', e.currentTarget.textContent || '')}
-          className={`${isMac ? 'text-2xl font-extrabold tracking-tight leading-tight mb-1' : 'text-3xl font-extrabold tracking-tight leading-tight mb-2'} drop-shadow-md outline-none focus:ring-1 focus:ring-blue-400 rounded px-1`}
+          className={`${isWatch ? 'text-sm font-extrabold tracking-tight leading-tight mb-0.5' : (isMac || isLandscapeHero || isAppClipBanner) ? 'text-2xl font-extrabold tracking-tight leading-tight mb-1' : 'text-3xl font-extrabold tracking-tight leading-tight mb-2'} drop-shadow-md outline-none focus:ring-1 focus:ring-blue-400 rounded px-1`}
           style={{
             color: resolvedTheme.headlineColor || '#FFFFFF',
             fontFamily: resolvedTheme.fontFamily,
@@ -210,10 +222,10 @@ export const CardView: React.FC<CardViewProps> = ({
                 onUpdateText?.('subheadline', val);
               }
             }}
-            className={`${isMac ? 'text-xs font-medium' : 'text-sm font-medium'} tracking-normal leading-snug drop-shadow-sm outline-none focus:ring-1 focus:ring-blue-400 rounded px-1 ${
+            className={`${isWatch ? 'text-[10px] font-medium' : (isMac || isLandscapeHero || isAppClipBanner) ? 'text-xs font-medium' : 'text-sm font-medium'} tracking-normal leading-snug drop-shadow-sm outline-none focus:ring-1 focus:ring-blue-400 rounded px-1 ${
               !subheadline ? 'opacity-40 italic cursor-pointer' : ''
             } ${
-              isFeatureGraphic ? 'max-w-[320px]' : isMac ? 'max-w-[480px]' : 'max-w-[280px]'
+              isFeatureGraphic ? 'max-w-[320px]' : isWatch ? 'max-w-[180px]' : (isMac || isLandscape) ? 'max-w-[480px]' : 'max-w-[280px]'
             }`}
             style={{
               color: resolvedTheme.subheadlineColor || 'rgba(255, 255, 255, 0.75)',
@@ -227,17 +239,17 @@ export const CardView: React.FC<CardViewProps> = ({
       </div>
 
       {/* Device Frame Display Area */}
-      {layout !== 'pure_text' && <div data-device-region className={`relative z-10 ${isNativeSide ? 'flex-1 h-full min-w-0 flex items-center justify-center' : isFeatureGraphic ? 'flex-1 h-full flex items-center justify-center' : isMac ? 'flex-1 w-full min-h-0 flex items-center justify-center pb-2' : 'flex-1 w-full flex items-end justify-center overflow-visible pb-0'}`}>
+      {layout !== 'pure_text' && <div data-device-region className={`relative z-10 ${isSideLayout ? 'flex-1 h-full min-w-0 flex items-center justify-center' : isFeatureGraphic ? 'flex-1 h-full flex items-center justify-center' : (isMac || isWatch || isLandscapeHero || isAppClipBanner) ? 'flex-1 w-full min-h-0 flex items-center justify-center pb-2' : 'flex-1 w-full flex items-end justify-center overflow-visible pb-0'}`}>
         <DeviceFrame
           nativeWindow={isNativeMac}
-          maxWidth={isNativeSide ? 380 : 610}
-          maxHeight={isNativeSide ? 360 : 340}
+          maxWidth={isSideLayout ? (isMac ? 380 : Math.max(280, baseCanvasWidth - 336)) : isWatch ? 180 : isAppClipBanner ? 390 : 610}
+          maxHeight={isSideLayout ? 360 : isWatch ? 180 : isAppClipBanner ? 260 : 340}
           screenshot={localizedText?.screenshot ?? card.screenshot}
           offset={computedOffset}
           theme={resolvedTheme}
           target={target}
           className={
-            isMac
+            (isMac || isWatch || isLandscape || isAppClipBanner)
               ? ''
               : isFeatureGraphic
               ? 'scale-75 -translate-y-4'

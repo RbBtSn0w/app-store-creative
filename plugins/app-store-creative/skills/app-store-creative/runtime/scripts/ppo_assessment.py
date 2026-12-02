@@ -113,9 +113,9 @@ def recipe_digest(config):
 
 
 def composition_digest(config, policy):
-    from studio_contract import resolve_card
+    from studio_contract import cards_for_target, resolve_card
     # Compare effective localized compositions even for archives produced for a subset of devices.
-    cells = {locale: {target: [resolve_card(config, card, target, locale)[0] for card in config['cards']]
+    cells = {locale: {target: [resolve_card(config, card, target, locale)[0] for card in cards_for_target(config, target)]
                       for target in policy['targets']} for locale in policy['locales']}
     return checksum({'theme': config.get('theme', {}), 'cells': cells, 'studio': config.get('studio', {}),
                      'connectedTrack': config.get('connectedTrack', False)})

@@ -140,12 +140,49 @@ def inspect_audio_loudness(path: Path) -> Dict[str, float]:
     return result
 
 
-def declared_screenshots(config: Dict[str, Any]) -> List[str]:
+def declared_screenshots(
+    config: Dict[str, Any],
+    targets: Optional[List[str]] = None,
+    locales: Optional[List[str]] = None,
+) -> List[str]:
     """Return the complete ordered screenshot matrix declared by the project."""
     return [f"{locale}/{target}/{card['id']}.png"
-            for locale in config.get("project", {}).get("locales", ["en-US"])
-            for target in config.get("targets", ["iphone_6_9"])
-            for card in config.get("cards", [])]
+            for locale in (locales if locales is not None else config.get("project", {}).get("locales", ["en-US"]))
+            for target in (targets if targets is not None else config.get("targets", ["iphone_6_9"]))
+            for card in contract.cards_for_target(config, target)]
+
+
+def _validate_declared_preview_locales(config: Dict[str, Any]) -> None:
+    """Validate previewVideo.locales on global, per-target, and localization-scoped declarations."""
+    project_locales = config.get("project", {}).get("locales", ["en-US"])
+
+    def check_locales_list(obj: Any, label: str) -> None:
+        if not isinstance(obj, dict) or "locales" not in obj:
+            return
+        locs = obj["locales"]
+        if (not isinstance(locs, list) or not locs
+                or any(not isinstance(loc, str) or loc not in project_locales for loc in locs)
+                or len(locs) != len(set(locs))):
+            raise ValueError(f"App Preview locales ({label}) must be a nonempty unique subset of project locales")
+
+    preview = config.get("previewVideo")
+    if isinstance(preview, dict):
+        if preview.get("enabled") or "locales" in preview:
+            check_locales_list(preview, "previewVideo")
+        if isinstance(preview.get("targets"), dict):
+            for tgt, t_cfg in preview["targets"].items():
+                check_locales_list(t_cfg, f"previewVideo.targets.{tgt}")
+    localizations = config.get("localizations")
+    if isinstance(localizations, dict):
+        for loc, l_cfg in localizations.items():
+            if not isinstance(l_cfg, dict):
+                continue
+            l_pv = l_cfg.get("previewVideo")
+            if isinstance(l_pv, dict):
+                check_locales_list(l_pv, f"localizations.{loc}.previewVideo")
+                if isinstance(l_pv.get("targets"), dict):
+                    for tgt, t_cfg in l_pv["targets"].items():
+                        check_locales_list(t_cfg, f"localizations.{loc}.previewVideo.targets.{tgt}")
 
 
 def run_validation(
@@ -153,14 +190,26 @@ def run_validation(
     config_path: Optional[Path] = None,
     artifacts_dir: Optional[Path] = None,
     allow_silent_audio: bool = False,
+    targets: Optional[List[str]] = None,
+    locales: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     # Studio saves and export publication share this lock; external writers are
     # also detected by the snapshot checks before verification is published.
     with contract.WRITE_LOCK:
-        return _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio=allow_silent_audio)
+        return _run_validation(
+            repo_root, config_path, artifacts_dir,
+            allow_silent_audio=allow_silent_audio, targets=targets, locales=locales,
+        )
 
 
-def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: bool = False):
+def _run_validation(
+    repo_root,
+    config_path,
+    artifacts_dir,
+    allow_silent_audio: bool = False,
+    targets=None,
+    locales=None,
+):
     """Validate all assets in artifacts against App Store rules, with zero network dependencies."""
     cfg_file = config_path or (repo_root / "creative.config.json")
     if not cfg_file.exists():
@@ -179,20 +228,34 @@ def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: b
             preview_locales(config)
         except ValueError as error:
             errors.append(str(error))
+    try:
+        _validate_declared_preview_locales(config)
+    except ValueError as error:
+        if str(error) not in errors:
+            errors.append(str(error))
     asset_records: Dict[str, Any] = {}
 
-    expected = declared_screenshots(config)
+    expected = declared_screenshots(config, targets=targets, locales=locales)
     if not expected:
         errors.append("Configuration must declare at least one screenshot")
     for name in expected:
         if not (art_dir / name).is_file():
             errors.append(f"Missing declared screenshot: {name}")
-    sources, input_errors = contract.input_hashes(repo_root, config)
+    sources, input_errors = contract.input_hashes(repo_root, config, targets=targets, locales=locales)
     capture_sources = sources.copy()
     errors.extend(input_errors)
-    preview = config.get("previewVideo", {})
-    if preview.get("enabled") and preview.get("source") and (repo_root / preview["source"]).is_file():
-        sources[str(preview["source"])] = compute_sha256(repo_root / preview["source"])
+    import asc_display_types
+    import video_engine
+    preview = config.get("previewVideo", {}) or {}
+    preview_entries = video_engine.resolve_preview_entries(config, targets=targets, locales=locales)
+    preview_entries_by_path = {entry["logical_path"]: entry for entry in preview_entries}
+    for entry in preview_entries:
+        src = entry["config"].get("source")
+        if src and (repo_root / src).is_file():
+            sources[str(src)] = compute_sha256(repo_root / src)
+        audio_src = entry["config"].get("audioSource") or entry["config"].get("audio_source")
+        if audio_src and (repo_root / audio_src).is_file():
+            sources[str(audio_src)] = compute_sha256(repo_root / audio_src)
     evidence_file = art_dir / '.export-evidence.json'
     evidence_hash = compute_sha256(evidence_file) if evidence_file.is_file() else None
     if config.get('studio', {}).get('requireExportEvidence'):
@@ -211,42 +274,24 @@ def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: b
                 or not output.is_file() or record.get('sha256') != compute_sha256(output)
                 or record.get('render_ready') is not True):
                 errors.append(f'Missing or stale render evidence: {name}; export the current project')
-    preview = config.get("previewVideo", {})
-    global_enabled = preview.get("enabled", False)
-    localizations = config.get("localizations", {})
-    has_locale_previews = isinstance(localizations, dict) and any(
-        isinstance(l_cfg, dict) and "previewVideo" in l_cfg for l_cfg in localizations.values()
-    )
-    locale_previews = {}
-    if has_locale_previews:
-        project_locales = config.get("project", {}).get("locales", [])
-        all_locales = set(project_locales)
-        if isinstance(localizations, dict):
-            all_locales.update(localizations.keys())
-        for locale in all_locales:
-            l_cfg = localizations.get(locale, {}) if isinstance(localizations, dict) else {}
-            l_pv = l_cfg.get("previewVideo", {}) if isinstance(l_cfg, dict) else {}
-            merged = {**preview, **l_pv}
-            if merged.get("enabled", global_enabled):
-                locale_previews[locale] = merged
-
-    if locale_previews:
-        for locale, lp in locale_previews.items():
-            source = lp.get("source")
-            if not source or not (repo_root / source).is_file():
-                errors.append(f"Enabled previewVideo for {locale} requires an existing real source recording")
-            if not (art_dir / f"{locale}/preview/app_preview.mp4").is_file():
-                errors.append(f"Missing declared App Preview: {locale}/preview/app_preview.mp4")
-            if lp.get("posterRequired") and not (art_dir / f"{locale}/preview/poster.png").is_file():
-                errors.append(f"Missing declared poster: {locale}/preview/poster.png")
-    elif preview.get("enabled"):
-        source = preview.get("source")
+    for entry in preview_entries:
+        lp = entry["config"]
+        source = lp.get("source")
         if not source or not (repo_root / source).is_file():
-            errors.append("Enabled previewVideo requires an existing real source recording")
-        if not (art_dir / "preview/app_preview.mp4").is_file():
-            errors.append("Missing declared App Preview: preview/app_preview.mp4")
-        if preview.get("posterRequired") and not (art_dir / "preview/poster.png").is_file():
-            errors.append("Missing declared poster: preview/poster.png")
+            if entry["mode"] == "locale":
+                errors.append(f"Enabled previewVideo for {entry['locale']} requires an existing real source recording")
+            elif entry["mode"] == "target":
+                errors.append(f"Enabled previewVideo for {entry['locale']}/{entry['target']} requires an existing real source recording")
+            else:
+                errors.append("Enabled previewVideo requires an existing real source recording")
+        if not (art_dir / entry["logical_path"]).is_file():
+            errors.append(f"Missing declared App Preview: {entry['logical_path']}")
+        if lp.get("posterRequired") and not (art_dir / entry["poster_path"]).is_file():
+            errors.append(f"Missing declared poster: {entry['poster_path']}")
+
+    slot_counts: Dict[Tuple[str, str], int] = {}
+    app_clip_counts: Dict[str, int] = {}
+    strict_orientation_targets = {"app_clip_header", "mac_16_10", "google_play_feature_graphic"}
 
     print("🔍 Running Zero-Network Apple Store Verification...")
 
@@ -268,13 +313,23 @@ def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: b
             if has_alpha and not allow_alpha:
                 errors.append(f"Screenshot contains Alpha channel (Apple requires 24-bit RGB without transparency): {rel}")
 
-            # Match target directory to expected dimensions
+            # Match target directory to expected dimensions (skip preview evidence/posters under preview/)
             target_key = next((match_target_spec(p) for p in rel.parts if match_target_spec(p)), None)
-            if target_key:
+            if target_key and "preview" not in rel.parts:
                 expected_spec = TARGET_SPECS[target_key]
                 exp_w, exp_h = expected_spec["width"], expected_spec["height"]
-                if (w, h) != (exp_w, exp_h) and (w, h) != (exp_h, exp_w):
+                if target_key.endswith("_landscape") or target_key in strict_orientation_targets:
+                    if (w, h) != (exp_w, exp_h):
+                        errors.append(f"Dimension mismatch for {target_key}: {rel} is {w}x{h}, expected {exp_w}x{exp_h}")
+                elif (w, h) != (exp_w, exp_h) and (w, h) != (exp_h, exp_w):
                     errors.append(f"Dimension mismatch for {target_key}: {rel} is {w}x{h}, expected {exp_w}x{exp_h}")
+                display_type = asc_display_types.APPLE_SCREENSHOT_TYPES.get(target_key)
+                if display_type and len(rel.parts) >= 2:
+                    slot_key = (rel.parts[0], display_type)
+                    slot_counts[slot_key] = slot_counts.get(slot_key, 0) + 1
+                if target_key == "app_clip_header" and len(rel.parts) >= 2:
+                    loc_key = rel.parts[0]
+                    app_clip_counts[loc_key] = app_clip_counts.get(loc_key, 0) + 1
 
             asset_records[str(rel)] = {
                 "sha256": sha,
@@ -285,6 +340,30 @@ def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: b
             }
         except Exception as e:
             errors.append(f"Failed to inspect image {rel}: {e}")
+
+    for (locale_part, display_type), count in sorted(slot_counts.items()):
+        if count > 10:
+            errors.append(
+                f"ASC screenshot slot {display_type} for {locale_part} has {count} screenshots (Apple maximum is 10)"
+            )
+    for locale_part, count in sorted(app_clip_counts.items()):
+        if count > 1:
+            errors.append(
+                f"App Clip header for {locale_part} has {count} images (Apple maximum is 1)"
+            )
+
+    preview_slot_counts: Dict[Tuple[str, str], int] = {}
+    for entry in preview_entries:
+        if entry["locale"] and entry["target"]:
+            group = asc_display_types.ASSET_LIBRARY_PLACEMENT_GROUPS.get(entry["target"])
+            if group:
+                pkey = (entry["locale"], group)
+                preview_slot_counts[pkey] = preview_slot_counts.get(pkey, 0) + 1
+    for (locale_part, group), count in sorted(preview_slot_counts.items()):
+        if count > 3:
+            errors.append(
+                f"ASC preview slot {group} for {locale_part} has {count} previews (Apple maximum is 3)"
+            )
 
     # Check videos if present
     mp4_files = list(art_dir.glob("**/*.mp4"))
@@ -308,11 +387,33 @@ def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: b
             if video.get("codec_name") != "h264" or audio.get("codec_name") != "aac":
                 raise ValueError("App Preview requires H.264 video and AAC audio")
             rel_str = str(rel)
-            v_preview = preview
-            for loc, lp in locale_previews.items():
-                if rel_str.startswith(f"{loc}/preview/"):
-                    v_preview = lp
-                    break
+            matched_entry = preview_entries_by_path.get(rel_str)
+            if matched_entry:
+                v_preview = matched_entry["config"]
+                expected_size = (matched_entry["width"], matched_entry["height"])
+            else:
+                v_preview = preview
+                inferred_target = next((match_target_spec(p) for p in rel.parts if match_target_spec(p)), None)
+                if inferred_target:
+                    orientation = v_preview.get("orientation") or (
+                        "landscape" if asc_display_types.is_landscape_target(inferred_target) else "portrait"
+                    )
+                    expected_size = asc_display_types.default_preview_dimensions(
+                        inferred_target, orientation=orientation
+                    )
+                    if v_preview.get("width") is not None or v_preview.get("height") is not None:
+                        expected_size = (
+                            int(v_preview.get("width", expected_size[0])),
+                            int(v_preview.get("height", expected_size[1])),
+                        )
+                else:
+                    targets_list = list(targets if targets is not None else config.get("targets", []))
+                    expected_size = video_engine._legacy_preview_dimensions(
+                        targets_list,
+                        v_preview.get("orientation", "portrait"),
+                        v_preview.get("width"),
+                        v_preview.get("height"),
+                    )
             allow_silent = (
                 allow_silent_audio
                 or v_preview.get("allowSilentAudio", False)
@@ -330,15 +431,11 @@ def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: b
                     raise ValueError("App Preview audio track is silent (< -80 dB); audible commentary or soundtrack required")
             if not 14.95 <= duration <= 30.05 or not 0 < fps <= 30:
                 raise ValueError("App Preview requires 15-30 seconds and at most 30 fps")
-            is_mac = any(x.startswith("mac_") for x in config.get("targets", []))
-            portrait = v_preview.get("orientation", "portrait") == "portrait" and not is_mac
-            expected_size = (int(v_preview.get("width", 886 if portrait else 1920)),
-                             int(v_preview.get("height", 1920 if portrait else (1080 if is_mac else 886))))
             if (width, height) != expected_size:
                 raise ValueError(f"App Preview dimensions must be {expected_size}")
             if abs(fps - float(v_preview.get("fps", 30))) > .01:
                 raise ValueError("App Preview fps differs from configuration")
-            if (v_preview.get("enabled") or locale_previews) and abs(duration - float(v_preview.get("duration", 20))) > .05:
+            if (v_preview.get("enabled") or preview_entries) and abs(duration - float(v_preview.get("duration", 20))) > .05:
                 raise ValueError("App Preview duration differs from configuration")
             v_rec = {"sha256": sha, "type": "video", "size_bytes": size_bytes,
                      "duration": duration, "fps": fps, "width": width, "height": height,
@@ -354,7 +451,7 @@ def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: b
 
     poster_records = {k: v for k, v in asset_records.items() if k.endswith("preview/poster.png")}
     for poster_path, poster_record in poster_records.items():
-        expected_preview_path = poster_path.replace("poster.png", "app_preview.mp4")
+        expected_preview_path = poster_path.removesuffix("poster.png") + "app_preview.mp4"
         preview_record = asset_records.get(expected_preview_path)
         if not preview_record or preview_record.get("type") != "video":
             errors.append(f"Poster requires a validated App Preview: {poster_path}")
@@ -378,7 +475,7 @@ def _run_validation(repo_root, config_path, artifacts_dir, allow_silent_audio: b
 
     try:
         changed = compute_sha256(cfg_file) != config_hash
-        current_sources, current_input_errors = contract.input_hashes(repo_root, config)
+        current_sources, current_input_errors = contract.input_hashes(repo_root, config, targets=targets, locales=locales)
         changed = changed or current_sources != capture_sources or current_input_errors != input_errors
         changed = changed or any(compute_sha256(contract.local_asset(repo_root, name, config)) != sha
                                   for name, sha in sources.items())

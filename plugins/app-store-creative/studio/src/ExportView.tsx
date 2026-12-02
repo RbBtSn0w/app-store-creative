@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CardView } from './components/CardView';
-import { resolveCard } from './project';
+import { cardsForTarget, resolveCard } from './project';
 import { reviewCard } from './layoutReview';
 import { requireConfiguredFont } from './fontReview';
 import type { CreativeConfig, TargetDevice } from './types';
@@ -20,8 +20,9 @@ export function ExportView({ config, id, target, locale }: {
   const root = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
-  const index = config.cards.findIndex(card => card.id === id);
-  const card = index >= 0 ? resolveCard(config, config.cards[index], target, locale) : undefined;
+  const targetCards = cardsForTarget(config, target);
+  const index = targetCards.findIndex(card => card.id === id);
+  const card = index >= 0 ? resolveCard(config, targetCards[index], target, locale) : undefined;
   useEffect(() => {
     let active = true;
     setReady(false); setError('');
@@ -45,7 +46,7 @@ export function ExportView({ config, id, target, locale }: {
     return () => { active = false; };
   }, [config, id, target, locale]);
   return <div ref={root} data-export-ready={ready ? 'true' : 'false'} data-export-error={error || undefined}>
-    {card ? <CardView card={card} index={index} totalCards={config.cards.length} target={target}
+    {card ? <CardView card={card} index={index} totalCards={targetCards.length} target={target}
       theme={config.theme} locale={locale} isExport connected={config.connectedTrack} /> : <p>Card not found</p>}
   </div>;
 }

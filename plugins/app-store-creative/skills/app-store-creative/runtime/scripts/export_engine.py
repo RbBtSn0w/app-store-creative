@@ -28,11 +28,22 @@ except ImportError:
 # Standard Apple App Store Connect Dimensions
 TARGET_SPECS: Dict[str, Dict[str, Any]] = {
     "iphone_6_9": {"width": 1320, "height": 2868, "display_name": 'iPhone 16 Pro Max (6.9")'},
+    "iphone_6_9_landscape": {"width": 2868, "height": 1320, "display_name": 'iPhone 16 Pro Max (6.9" Landscape)'},
     "iphone_6_7": {"width": 1290, "height": 2796, "display_name": 'iPhone 15 Pro Max (6.7")'},
+    "iphone_6_7_landscape": {"width": 2796, "height": 1290, "display_name": 'iPhone 15 Pro Max (6.7" Landscape)'},
     "iphone_6_5": {"width": 1242, "height": 2688, "display_name": 'iPhone 11 Pro Max (6.5")'},
+    "iphone_6_5_landscape": {"width": 2688, "height": 1242, "display_name": 'iPhone 11 Pro Max (6.5" Landscape)'},
     "iphone_5_5": {"width": 1242, "height": 2208, "display_name": 'iPhone 8 Plus (5.5")'},
+    "iphone_5_5_landscape": {"width": 2208, "height": 1242, "display_name": 'iPhone 8 Plus (5.5" Landscape)'},
+    "iphone_duo_outer": {"width": 1398, "height": 2034, "display_name": 'iPhone Duo Outer 5.4"'},
+    "iphone_duo_outer_landscape": {"width": 2034, "height": 1398, "display_name": 'iPhone Duo Outer 5.4" (Landscape)'},
+    "iphone_duo_inner": {"width": 2007, "height": 2853, "display_name": 'iPhone Duo Inner 7.6"'},
+    "iphone_duo_inner_landscape": {"width": 2853, "height": 2007, "display_name": 'iPhone Duo Inner 7.6" (Landscape)'},
     "ipad_13": {"width": 2064, "height": 2752, "display_name": 'iPad Pro 13" M4'},
+    "ipad_13_landscape": {"width": 2752, "height": 2064, "display_name": 'iPad Pro 13" M4 (Landscape)'},
     "ipad_12_9": {"width": 2048, "height": 2732, "display_name": 'iPad Pro 12.9"'},
+    "ipad_12_9_landscape": {"width": 2732, "height": 2048, "display_name": 'iPad Pro 12.9" (Landscape)'},
+    "app_clip_header": {"width": 1800, "height": 1200, "display_name": "App Clip Header Card (3:2)"},
     "mac_16_10": {"width": 2880, "height": 1800, "display_name": "MacBook Pro 16:10"},
     "watch_ultra": {"width": 410, "height": 502, "display_name": "Apple Watch Ultra"},
     "google_play_phone": {"width": 1080, "height": 2400, "display_name": "Google Play Phone (9:20)"},
@@ -165,11 +176,22 @@ def run_native_browser(cmd, profile: Path, output: Path, timeout_seconds: int):
 # base_w * scale == phys_w AND base_h * scale == phys_h with 0 pixel rounding error.
 TARGET_BASE_SCALING: Dict[str, Tuple[int, int, float]] = {
     "iphone_6_9": (440, 956, 3.0),
+    "iphone_6_9_landscape": (956, 440, 3.0),
     "iphone_6_7": (430, 932, 3.0),
+    "iphone_6_7_landscape": (932, 430, 3.0),
     "iphone_6_5": (414, 896, 3.0),
+    "iphone_6_5_landscape": (896, 414, 3.0),
     "iphone_5_5": (414, 736, 3.0),
+    "iphone_5_5_landscape": (736, 414, 3.0),
+    "iphone_duo_outer": (466, 678, 3.0),
+    "iphone_duo_outer_landscape": (678, 466, 3.0),
+    "iphone_duo_inner": (669, 951, 3.0),
+    "iphone_duo_inner_landscape": (951, 669, 3.0),
     "ipad_13": (516, 688, 4.0),
+    "ipad_13_landscape": (688, 516, 4.0),
     "ipad_12_9": (512, 683, 4.0),
+    "ipad_12_9_landscape": (683, 512, 4.0),
+    "app_clip_header": (600, 400, 3.0),
     "mac_16_10": (720, 450, 4.0),
     "watch_ultra": (205, 251, 2.0),
     "google_play_phone": (360, 800, 3.0),
@@ -323,7 +345,11 @@ def run_export(
     out_root = output_dir or (repo_root / 'artifacts')
     out_root.mkdir(parents=True, exist_ok=True)
     results, errors = [], []
-    total = len(active_targets) * len(active_locales) * len(config['cards'])
+    total = sum(
+        len(contract.cards_for_target(config, t))
+        for _ in active_locales
+        for t in active_targets
+    )
     if not total:
         raise ValueError('Add at least one card before exporting')
     started = time.monotonic()
@@ -332,7 +358,7 @@ def run_export(
         with LocalServerContext(repo_root, cfg_file, config_bytes=config_bytes, asset_bytes=asset_bytes) as ctx:
             for locale in active_locales:
                 for target in active_targets:
-                    for card in config['cards']:
+                    for card in contract.cards_for_target(config, target):
                         name = f"{locale}/{target}/{card['id']}.png"
                         dest = stage / name
                         diagnostics, metadata = [], {}

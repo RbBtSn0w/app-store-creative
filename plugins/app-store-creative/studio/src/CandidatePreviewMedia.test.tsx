@@ -27,3 +27,16 @@ it('allows reviewing a poster without inventing a playable preview', () => {
   expect(html).toContain('App Preview poster');
   expect(html).not.toContain('<video');
 });
+
+it('renders locale and target-scoped preview videos and posters', () => {
+  const html = renderToStaticMarkup(<CandidatePreviewMedia candidateId="cand-2" assets={{
+    'en-US/iphone_6_9_landscape/preview/app_preview.mp4': {},
+    'en-US/iphone_6_9_landscape/preview/poster.png': {},
+    'zh-Hans/preview/app_preview.mp4': {},
+    'zh-Hans/preview/poster.png': {},
+  }} />);
+  expect(html).toContain('/api/artifacts/cand-2/en-US/iphone_6_9_landscape/preview/app_preview.mp4');
+  expect(html).toContain('/api/artifacts/cand-2/en-US/iphone_6_9_landscape/preview/poster.png');
+  expect(html).toContain('/api/artifacts/cand-2/zh-Hans/preview/app_preview.mp4');
+  expect(html).toContain('/api/artifacts/cand-2/zh-Hans/preview/poster.png');
+});

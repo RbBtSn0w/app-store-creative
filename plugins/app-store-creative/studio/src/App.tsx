@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CaptureCopy } from './CaptureCopy';
 import { OpeningStory } from './OpeningStory';
 import { CardView } from './components/CardView';
-import { CreativeConfig, TargetDevice, TARGET_DIMENSIONS, CardConfig, CardOffset } from './types';
-import { defaultCardLayout, localizedFields, resolveCard, updateVariant } from './project';
+import { CreativeConfig, TargetDevice, TARGET_DIMENSIONS, targetPlatform, CardConfig, CardOffset } from './types';
+import { cardsForTarget, defaultCardLayout, localizedFields, resolveCard, updateVariant } from './project';
 import { releaseState } from './releaseState';
 import { ExportView } from './ExportView';
 import { STYLE_PRESETS } from './stylePresets';
@@ -37,7 +37,8 @@ const initialProject = (): CreativeConfig => ({
   cards: [], studio: { requireExportEvidence: true },
 });
 const layouts: NonNullable<CardConfig['layout']>[] = ['phone_bottom', 'phone_center', 'phone_tilt_left', 'phone_tilt_right',
-  'phone_bleed', 'phone_floating_isometric', 'phone_perspective_hero', 'mac_native_hero', 'mac_native_left', 'mac_native_right', 'pure_text'];
+  'phone_bleed', 'phone_floating_isometric', 'phone_perspective_hero', 'mac_native_hero', 'mac_native_left', 'mac_native_right',
+  'landscape_hero', 'landscape_left', 'landscape_right', 'app_clip_banner', 'pure_text'];
 const layoutName = (name: string) => name.replaceAll('_', ' ');
 const fileData = (file: File) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader(); reader.onerror = () => reject(new Error('Could not read capture'));
@@ -99,28 +100,41 @@ export const App: React.FC = () => {
   const arcRoles = ['Hero', 'Mechanism', 'Depth', 'Ecosystem', 'CTA'];
   const getCardRole = (idx: number) => arcRoles[idx] || 'Feature';
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async (platformOverride?: string) => {
     const reviewedRevision = revision.current;
-    try { const { body } = await request('/api/status');
+    const currentCfg = state.current;
+    const isMulti = Object.keys(currentCfg?.publishing?.platforms || {}).length > 1;
+    const plat = platformOverride ?? (isMulti ? targetPlatform(target) : undefined);
+    const statusPath = plat ? `/api/status?platform=${encodeURIComponent(plat)}` : '/api/status';
+    try { const { body } = await request(statusPath);
       if (reviewedRevision !== revision.current) return;
       setStatus(body);
       if (body.configRevision && body.configRevision !== reviewedRevision) setError(current => current || 'Project changed outside this tab. Keep your draft or reload before saving.');
       else if (body.error) setError(current => current || body.error);
     } catch (reason) { setStatus({}); setError(current => current || `Could not check current files: ${(reason as Error).message}. Try again.`); }
-  }, []);
+  }, [target]);
 
   useEffect(() => {
     request('/api/config').then(({ body, revision: next }) => {
       revision.current = next;
       if (body.cards && body.project) {
-        setConfig(body); setTarget(body.targets?.[0] || 'iphone_6_9');
+        const initialTarget = (body.targets?.[0] || 'iphone_6_9') as TargetDevice;
+        const isMulti = Object.keys(body.publishing?.platforms || {}).length > 1;
+        state.current = body;
+        setConfig(body); setTarget(initialTarget);
         setLocale(body.project.defaultLocale || 'en-US'); setSelected(body.cards[0]?.id || '');
-        if (!exporting) void refreshStatus();
+        if (!exporting) void refreshStatus(isMulti ? targetPlatform(initialTarget) : undefined);
       } else if (!exporting) { setConfig(initialProject()); setCreating(true); }
       else setError('No project is configured');
     }).catch(reason => setError(reason.message)).finally(() => setLoading(false));
 
   }, []);
+  useEffect(() => {
+    if (exporting || creating || !config) return;
+    if (Object.keys(config.publishing?.platforms || {}).length > 1) {
+      void refreshStatus(targetPlatform(target));
+    }
+  }, [target]);
   useEffect(() => {
     updateCritique({ type: 'start' });
     const generation = critiqueRef.current.generation;
@@ -201,7 +215,11 @@ export const App: React.FC = () => {
       if (version.current !== startedAt) throw new Error('Changes arrived while saving. Review and export again.');
       const health = await request('/api/health');
       if (!health.body.chrome) throw new Error('Install Chrome or Chromium before exporting. Your project is saved.');
-      const { body } = await request('/api/export', { scope, target, locale }, revision.current, 30 * 60 * 1000);
+      const isMulti = Object.keys(state.current?.publishing?.platforms || {}).length > 1;
+      const { body } = await request('/api/export', {
+        scope, target, locale,
+        ...(isMulti ? { platform: targetPlatform(target) } : {}),
+      }, revision.current, 30 * 60 * 1000);
       setStatus({ validation: body.validation, candidate_id: body.result?.candidate_id, run_id: body.result?.run_id });
       if (!body.ok) throw new Error(body.result?.errors?.join('\n') || 'Export needs attention');
       setNotice(scope === 'selected' ? 'Selected set exported. Full release verification is shown separately.' : 'Full matrix exported. Review the verification result.');
@@ -218,8 +236,10 @@ export const App: React.FC = () => {
         let id = assignmentId;
         if (!replace || index > 0 || !id) {
           id = `card-${crypto.randomUUID().slice(0, 8)}`;
+          const useScopedTarget = assignmentTarget === 'app_clip_header' || state.current.cards.some(c => !!c.targets?.length);
           const newCard: CardConfig = { id, headline: file.name.replace(/\.[^.]+$/, ''),
-            layout: assignmentTarget.startsWith('mac_') ? 'mac_native_hero' : 'phone_bottom' };
+            layout: defaultCardLayout(assignmentTarget),
+            ...(useScopedTarget ? { targets: [assignmentTarget] } : {}) };
           edit(current => ({ ...current, cards: [...current.cards, newCard] })); setSelected(id);
         }
         edit(current => updateVariant(current, id, assignmentTarget, assignmentLocale, { screenshot: body.path }));
@@ -237,18 +257,21 @@ export const App: React.FC = () => {
   if (exporting) return <ExportView config={config} id={params.get('card') || ''}
     target={(params.get('target') || 'iphone_6_9') as TargetDevice} locale={params.get('locale') || 'en-US'} />;
 
-  const active = config.cards.find(card => card.id === selected);
+  const visibleCards = cardsForTarget(config, target);
+  const active = visibleCards.find(card => card.id === selected) || visibleCards[0];
+  const multiPlatform = Object.keys(config.publishing?.platforms || {}).length > 1;
+  const activePlatform = targetPlatform(target);
   const critiqueNotice = active ? critique.notices[active.id] : '';
   const resolved = active ? resolveCard(config, active, target, locale) : undefined;
   const fields = active ? localizedFields(config, active, target, locale) : {};
   const defaultLocale = config.project.defaultLocale || 'en-US';
   const inherited = locale !== defaultLocale && (!Object.hasOwn(fields, 'headline') || (resolved?.layout !== 'pure_text' && !Object.hasOwn(fields, 'screenshot')));
   const errors = status.validation?.errors || [];
-  const layoutErrors = config.cards.some(card => !!layoutFindings[`${target}/${locale}/${card.id}`]);
+  const layoutErrors = visibleCards.some(card => !!layoutFindings[`${target}/${locale}/${card.id}`]);
   const checked = !layoutErrors && !dirty && !busy && !error && status.configRevision === revision.current && status.validation?.status === 'PASS';
   const verified = checked && config.studio?.requireExportEvidence === true;
   const policyChecked = checked && !config.studio?.requireExportEvidence;
-  const total = config.cards.length * config.targets.length * (config.project.locales?.length || 1);
+  const total = config.targets.reduce((sum, item) => sum + cardsForTarget(config, item).length, 0) * (config.project.locales?.length || 1);
   const stateLabel = releaseState({ hasCards: !!config.cards.length, dirty, saving, busy,
     exporting: operation === 'export', verified, policyChecked, error: !!error, inputsChecked: status.inputErrors !== undefined,
     inputsMissing: !!status.inputErrors?.length, layoutErrors }) +
@@ -285,7 +308,7 @@ export const App: React.FC = () => {
       const note = draft?.notes || '';
       const payload = {
         card_id: active.id,
-        role: getCardRole(config.cards.findIndex(c => c.id === active.id)),
+        role: getCardRole(visibleCards.findIndex(c => c.id === active.id)),
         target,
         locale,
         headline: resolved?.headline || '',
@@ -315,7 +338,7 @@ export const App: React.FC = () => {
     if (!active) return;
     const generation = critiqueRef.current.generation;
     const cardId = active.id;
-    const role = getCardRole(config.cards.findIndex(c => c.id === active.id));
+    const role = getCardRole(visibleCards.findIndex(c => c.id === active.id));
     const note = critique.cards[active.id]?.notes || '';
     const md = `### [Creative Review Directive] Card: ${active.id} (Arc Role: ${role})
 - Target: ${target} | Locale: ${locale}
@@ -366,8 +389,8 @@ export const App: React.FC = () => {
 
           <div className="flex gap-2">
             <button disabled={busy || saving} onClick={() => save().catch(reason => setError(reason.message))}>{saving ? 'Saving…' : 'Save project'}</button>
-            <button disabled={busy || saving || !config.cards.length} onClick={() => exportProject('selected')}>Export selected set</button>
-            <button className="primary" disabled={busy || saving || !config.cards.length} onClick={() => exportProject('all')}>Export full matrix</button>
+            <button disabled={busy || saving || !visibleCards.length} onClick={() => exportProject('selected')}>Export selected set</button>
+            <button className="primary" disabled={busy || saving || !visibleCards.length} onClick={() => exportProject('all')}>{multiPlatform ? `Export ${activePlatform} matrix` : 'Export full matrix'}</button>
           </div>
         </div>
       )}
@@ -438,7 +461,7 @@ export const App: React.FC = () => {
                   <h3 className="font-semibold text-base text-white">Release Candidate Review</h3>
                   <p className="text-xs text-white/50">Zero-network Apple Store verification and rendering evidence.</p>
                 </div>
-                <button disabled={busy || saving} onClick={refreshStatus} className="text-xs">Check current files</button>
+                <button disabled={busy || saving} onClick={() => { void refreshStatus(); }} className="text-xs">Check current files</button>
               </div>
               <p className="text-sm text-white/60 my-3">{verified ? 'All declared assets passed local checks. See publication verification for upload status.' : policyChecked ? 'Candidate checks passed under this project’s policy. Rendering evidence is not required by the current policy.' : 'Export and verify the full matrix before preparing a store handoff.'} Each export is saved as a separate production attempt in the configured workspace.</p>
               {!config.studio?.requireExportEvidence && <button disabled={busy || saving} onClick={() => {
@@ -447,7 +470,7 @@ export const App: React.FC = () => {
               }}>Require rendering evidence</button>}
               {!dirty && errors.length > 0 && <ul className="text-sm text-amber-200 space-y-1 max-h-52 overflow-auto bg-amber-950/20 p-3 rounded-lg border border-amber-500/20 my-3">{errors.map((finding, index) => <li key={index}>⚠️ {finding}</li>)}</ul>}
               {!dirty && status.candidate_id && status.validation?.assets && Object.keys(status.validation.assets).length > 0 &&
-                <ul className="grid grid-cols-2 md:grid-cols-3 gap-2 my-3 text-xs">{(config.project.locales || [defaultLocale]).flatMap(language => config.targets.flatMap(device => config.cards.map(card => {
+                <ul className="grid grid-cols-2 md:grid-cols-3 gap-2 my-3 text-xs">{(config.project.locales || [defaultLocale]).flatMap(language => config.targets.flatMap(device => cardsForTarget(config, device).map(card => {
                   const name = `${language}/${device}/${card.id}.png`;
                   return Object.hasOwn(status.validation!.assets, name) ? <li key={name} className="truncate"><a className="text-indigo-200 hover:text-indigo-100 underline" target="_blank" rel="noreferrer"
                     href={'/api/artifacts/' + encodeURIComponent(status.candidate_id || '') + '/' + name.split('/').map(encodeURIComponent).join('/')}>{language} · {TARGET_DIMENSIONS[device]?.displayName} · {card.id}</a></li> : null;
@@ -545,7 +568,7 @@ export const App: React.FC = () => {
             className={`flex-1 py-1.5 rounded-lg font-medium transition ${canvasNarrowTab === 'cards' ? 'bg-indigo-600 text-white shadow-sm' : 'text-white/60 hover:text-white bg-white/5'}`}
             onClick={() => setCanvasNarrowTab('cards')}
           >
-            📑 Cards ({config.cards.length})
+            📑 Cards ({visibleCards.length})
           </button>
           <button
             type="button"
@@ -568,15 +591,15 @@ export const App: React.FC = () => {
           {/* Left Deck Rail */}
           <aside className={`p-4 space-y-3 border-r border-white/10 bg-[#0C0F17]/50 ${canvasNarrowTab === 'cards' ? 'block' : 'hidden'} lg:block`}>
             <div className="flex justify-between items-center">
-              <h2 className="font-semibold text-sm">Screenshots · {config.cards.length}</h2>
+              <h2 className="font-semibold text-sm">Screenshots · {visibleCards.length}</h2>
             </div>
             <label className="upload text-xs block text-center py-2">Add real captures<input type="file" accept="image/png,image/jpeg" multiple disabled={busy || saving} onChange={event => { if (event.target.files) void importFiles(event.target.files); event.target.value = ''; }} /></label>
             <button className="w-full text-xs" disabled={busy || saving} onClick={() => { const id = `card-${crypto.randomUUID().slice(0, 8)}`; edit(current => ({ ...current, cards: [...current.cards, { id, headline: 'Your headline', layout: 'pure_text' }] })); setSelected(id); }}>Add text card</button>
-            {config.cards.length >= 2 && <OpeningStory key={JSON.stringify(config.cards.map(card => card.id))}
+            {visibleCards.length >= 2 && <OpeningStory key={`${target}:${JSON.stringify(visibleCards.map(card => card.id))}`}
               config={config} target={target} locale={locale} disabled={busy || saving}
               onDraft={openings => edit(current => ({ ...current, studio: { ...current.studio, openings } }))}
               onApply={(cards, openings) => edit(current => ({ ...current, cards, studio: { ...current.studio, openings } }))} />}
-            <ol className="space-y-1.5">{config.cards.map((card, index) => (
+            <ol className="space-y-1.5">{visibleCards.map((card, index) => (
               <li key={card.id}>
                 <button type="button" className={`w-full text-left p-2.5 rounded-xl border text-xs flex flex-col gap-1 transition ${selected === card.id ? 'border-indigo-400 bg-indigo-500/15 shadow-sm ring-1 ring-indigo-400/30' : 'border-white/10 hover:border-white/20 bg-white/5'}`} onClick={() => { setSelected(card.id); setCanvasNarrowTab('canvas'); }}>
                   <div className="flex justify-between items-center text-white/50 text-[10px] font-mono">
@@ -593,18 +616,18 @@ export const App: React.FC = () => {
           {/* Center Stage Preview Area */}
           <section className={`overflow-auto p-8 min-h-[500px] flex items-center justify-start bg-gradient-to-b from-black/20 to-black/60 relative ${canvasNarrowTab === 'canvas' ? 'flex' : 'hidden'} lg:flex`} aria-label="Screenshot previews"
             onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!busy && !saving) void importFiles(event.dataTransfer.files); }}>
-            {!config.cards.length ? (
+            {!visibleCards.length ? (
               <div className="p-12 text-center border border-dashed border-white/20 rounded-2xl max-w-md m-auto">
                 <h2 className="text-xl mb-3 font-semibold">Bring your real app screens</h2>
                 <p className="text-white/60 text-sm">Drop PNG or JPEG captures here. Select the intended target and language before importing.</p>
               </div>
             ) : (
               <div className="flex gap-8 items-start py-4 m-auto">
-                {config.cards.map((card, index) => (
+                {visibleCards.map((card, index) => (
                   <div key={card.id} className={`shrink-0 cursor-pointer transition-all duration-200 hover:scale-[1.01] rounded-2xl ${
                     selected === card.id ? 'ring-2 ring-blue-500 shadow-2xl shadow-blue-500/20' : 'ring-1 ring-white/10'
                   }`} onClick={() => setSelected(card.id)}>
-                    <CardView card={resolveCard(config, card, target, locale)} index={index} totalCards={config.cards.length}
+                    <CardView card={resolveCard(config, card, target, locale)} index={index} totalCards={visibleCards.length}
                       target={target} theme={config.theme} locale={locale} connected={config.connectedTrack}
                       onUpdateText={(field, value) => edit(current => updateVariant(current, card.id, target, locale, { [field]: value }))}
                       onReview={findings => { const key = `${target}/${locale}/${card.id}`, value = findings.join('. ');
@@ -625,7 +648,7 @@ export const App: React.FC = () => {
                     <p className="text-[11px] text-white/50">{TARGET_DIMENSIONS[target]?.displayName} · {locale}</p>
                   </div>
                   <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                    {getCardRole(config.cards.findIndex(c => c.id === active.id))}
+                    {getCardRole(visibleCards.findIndex(c => c.id === active.id))}
                   </span>
                 </div>
 
@@ -691,8 +714,28 @@ export const App: React.FC = () => {
                     )}
                     <label className="upload text-xs block text-center">Replace capture for {locale}<input type="file" accept="image/png,image/jpeg" onChange={event => { if (event.target.files) void importFiles(event.target.files, true); event.target.value = ''; }} /></label>
                     <div className="flex gap-2">
-                      <button type="button" className="flex-1 text-xs" disabled={config.cards[0]?.id === active.id} onClick={() => edit(current => { const cards = [...current.cards]; const index = cards.findIndex(c => c.id === active.id); [cards[index - 1], cards[index]] = [cards[index], cards[index - 1]]; return { ...current, cards }; })}>Move earlier</button>
-                      <button type="button" className="flex-1 text-xs" disabled={config.cards.at(-1)?.id === active.id} onClick={() => edit(current => { const cards = [...current.cards]; const index = cards.findIndex(c => c.id === active.id); [cards[index + 1], cards[index]] = [cards[index], cards[index + 1]]; return { ...current, cards }; })}>Move later</button>
+                      <button type="button" className="flex-1 text-xs" disabled={visibleCards[0]?.id === active.id} onClick={() => edit(current => {
+                        const visible = cardsForTarget(current, target);
+                        const visIdx = visible.findIndex(c => c.id === active.id);
+                        if (visIdx <= 0) return current;
+                        const prevId = visible[visIdx - 1].id;
+                        const cards = [...current.cards];
+                        const a = cards.findIndex(c => c.id === active.id);
+                        const b = cards.findIndex(c => c.id === prevId);
+                        if (a >= 0 && b >= 0) [cards[a], cards[b]] = [cards[b], cards[a]];
+                        return { ...current, cards };
+                      })}>Move earlier</button>
+                      <button type="button" className="flex-1 text-xs" disabled={visibleCards.at(-1)?.id === active.id} onClick={() => edit(current => {
+                        const visible = cardsForTarget(current, target);
+                        const visIdx = visible.findIndex(c => c.id === active.id);
+                        if (visIdx < 0 || visIdx >= visible.length - 1) return current;
+                        const nextId = visible[visIdx + 1].id;
+                        const cards = [...current.cards];
+                        const a = cards.findIndex(c => c.id === active.id);
+                        const b = cards.findIndex(c => c.id === nextId);
+                        if (a >= 0 && b >= 0) [cards[a], cards[b]] = [cards[b], cards[a]];
+                        return { ...current, cards };
+                      })}>Move later</button>
                     </div>
                     <button type="button" className="w-full text-xs text-red-300 hover:text-red-200" onClick={() => { if (confirm('Remove this screenshot from the set?')) { edit(current => ({ ...current, cards: current.cards.filter(c => c.id !== active.id) })); setSelected(''); } }}>Remove screenshot</button>
                   </div>

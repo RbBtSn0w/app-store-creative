@@ -108,6 +108,11 @@ When an experiment is defined in `creative.config.json` and treatment deliveries
 - For an authorized non-interactive replacement, supply `--replace --confirm`. ASC purges existing previews before new uploads attach, so this operation is not atomic.
 - For macOS desktop App Previews, specify `--device-type DESKTOP` (Apple API uses `DESKTOP`, not `APP_DESKTOP`).
 
+### 5. Asset Library (`--asset-library`), iPhone Duo, & App Clip Header Cards (Issue #76)
+- `publication plan` accepts `--upload-method asset-library` (or `publishing.uploadMethod` / `publishing.platforms.<PLATFORM>.uploadMethod`) and emits `asc_guidance` with exact `placement_group` flags verified against `asc asset-library specs`:
+  - **iPhone Duo (`IPHONE_DUO`)**: All 4 Duo targets (`iphone_duo_outer`, `iphone_duo_outer_landscape`, `iphone_duo_inner`, `iphone_duo_inner_landscape`) default to Asset Library placement group `IPHONE_DUO_PROFILE` (`--asset-library --placement-group IPHONE_DUO_PROFILE`). Outer and inner Duo screenshots share the 10-screenshot `IPHONE_DUO` slot (and 3-video `IPHONE_DUO_PROFILE` preview limit) per localization. Note: Apple's `IPHONE_DUO_PROFILE` App Preview specs (`1920x886` / `886x1920`) match standard Dynamic Island / Face ID iPhones; reuse the full-bleed iPhone preview asset rather than shipping a letterboxed `1398x2034` outer recording.
+  - **App Clip Header (`app_clip_header`)**: Upload 1800x1200 RGB header cards via `asc app-clips header-images create --localization-id <LOC_ID> --file <FILE>` (not `asc screenshots upload`).
+
 
 
 ## Custom product page handoff

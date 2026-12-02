@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CardView } from './components/CardView';
 import { defaultOpenings, orderedCards, type OpeningPair } from './openingProposals';
-import { resolveCard } from './project';
+import { cardsForTarget, resolveCard } from './project';
 import { getTargetScalingInfo, type CardConfig, type CreativeConfig, type OpeningProposal, type TargetDevice } from './types';
 
 export function OpeningStory({ config, target, locale, disabled, onDraft, onApply }: {
@@ -9,10 +9,11 @@ export function OpeningStory({ config, target, locale, disabled, onDraft, onAppl
 }) {
   const [open, setOpen] = useState(false);
   const [sequence, setSequence] = useState<0 | 1>(0);
-  const drafts = config.studio?.openings ?? defaultOpenings(config.cards);
+  const visibleCards = cardsForTarget(config, target);
+  const drafts = config.studio?.openings ?? defaultOpenings(visibleCards);
   const proposal = drafts[sequence];
-  const cards = orderedCards(config.cards, proposal);
-  const missing = proposal.cardIds.filter(id => !config.cards.some(card => card.id === id));
+  const cards = orderedCards(visibleCards, proposal);
+  const missing = proposal.cardIds.filter(id => !visibleCards.some(card => card.id === id));
   function update(change: Partial<OpeningProposal>) {
     const pair: OpeningPair = [...drafts];
     pair[sequence] = { ...proposal, ...change };
@@ -40,11 +41,16 @@ export function OpeningStory({ config, target, locale, disabled, onDraft, onAppl
           const other = next.indexOf(event.target.value);
           [next[index], next[other]] = [next[other], next[index]];
           update({ cardIds: next.slice(0, 3) });
-        }}>{config.cards.map(option => <option key={option.id} value={option.id}>
+        }}>{visibleCards.map(option => <option key={option.id} value={option.id}>
           {resolveCard(config, option, target, locale).headline || option.id}</option>)}</select>
       </label>)}
-      <button disabled={missing.length > 0 || cards.every((card, index) => card.id === config.cards[index].id)}
-        onClick={() => onApply(cards, drafts)}>Apply order to all languages</button>
+      <button disabled={missing.length > 0 || cards.every((card, index) => card.id === visibleCards[index]?.id)}
+        onClick={() => {
+          const visibleIds = new Set(visibleCards.map(c => c.id));
+          let cursor = 0;
+          const merged = config.cards.map(c => (visibleIds.has(c.id) ? cards[cursor++] : c));
+          onApply(merged, drafts);
+        }}>Apply order to all languages</button>
     </fieldset>}
   </div>;
 }

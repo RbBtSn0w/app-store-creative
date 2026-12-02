@@ -106,3 +106,15 @@ For a failed, cancelled, or interrupted poster attempt, use `--retry-of
 <attempt-id>` when retrying within the same run. Studio's poster endpoint accepts
 `retry_of` with the same rules. Successful or active attempts cannot be declared
 as a retry source; previous partial artifacts remain immutable evidence.
+
+### Official App Preview Dimensions by Target Family (Issue #76)
+
+Use `previewVideo.targets.<target>` (emitting `{locale}/{target}/preview/app_preview.mp4`) when shipping multiple device families or orientations from one project. Verified live Apple `asc asset-library specs` dimensions (0–3 optional previews per placement group, `PT5S`–`PT30S`, 15–30s recommended, `23–30 fps`, Stereo AAC audio required, ≤500 MB):
+- **iPhone 6.9" / 6.7" / 6.5" (`IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE` etc.) & iPhone Duo (`IPHONE_DUO_PROFILE`)**: `886x1920` (portrait, `6:13`) or `1920x886` (landscape, `13:6`)
+- **iPhone 5.5"**: `1080x1920` (portrait, `9:16`) or `1920x1080` (landscape, `16:9`)
+- **iPad 13" / 12.9" / 11"**: `1200x1600` (portrait, `3:4`) or `1600x1200` (landscape, `4:3`)
+- **macOS (`MAC_PROFILE`)**: `1920x1080` (landscape, `16:9`)
+
+> **Apple App Review & Duo Video Best Practices**:
+> - Keep App Previews to full-screen on-device app UI footage without letterboxing, black fade-dip holes between cuts, or non-UI corner stickers obscuring live app controls.
+> - Because `IPHONE_DUO_PROFILE` shares the exact same `1920x886` / `886x1920` video spec as standard Face ID / Dynamic Island iPhones, do **not** letterbox a 5.4" outer screen recording (`1398x2034`) into `886x1920`. Reuse the full-bleed iPhone preview video for `IPHONE_DUO_PROFILE` in Asset Library or omit a separate Duo preview.

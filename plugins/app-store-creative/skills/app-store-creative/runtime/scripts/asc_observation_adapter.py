@@ -113,7 +113,7 @@ def media_response(plan, response, scope):
     expected_id = target['set_ids'].get(role)
     display_field = 'screenshotDisplayType' if role == 'screenshot' else 'previewType'
     expected_display = target['display_type']
-    if role == 'preview' and target['target'] == 'iphone_6_9':
+    if role == 'preview' and target['target'] in ('iphone_6_9', 'iphone_6_9_landscape'):
         expected_display = 'IPHONE_67'
     bound = []
     for item in response['sets']:
@@ -232,6 +232,73 @@ def screenshot_facts(response, localization_id, remote_id):
     return result
 
 
+def app_clip_header_facts(response, localization_id, remote_id):
+    """Select an explicit remote appClipHeaderImages resource within an App Clip localization."""
+    if not isinstance(response, dict):
+        raise ValueError('Invalid ASC App Clip header response')
+    loc_fields = [
+        response[key]
+        for key in ('appClipDefaultExperienceLocalizationId', 'localizationId')
+        if key in response
+    ]
+    if loc_fields and any(loc != localization_id for loc in loc_fields):
+        raise ValueError('ASC response localization differs from the requested scope')
+    if 'versionLocalizationId' in response:
+        raise ValueError('ASC response localization differs from the requested scope')
+    resources = []
+    if 'data' in response:
+        data = response['data']
+        if isinstance(data, list):
+            resources.extend(data)
+        elif isinstance(data, dict):
+            resources.append(data)
+        elif data is not None:
+            raise ValueError('Invalid ASC App Clip header resource')
+    elif 'images' in response:
+        if not isinstance(response['images'], list):
+            raise ValueError('Invalid ASC App Clip header image list')
+        resources.extend(response['images'])
+    else:
+        raise ValueError('Invalid ASC App Clip header response')
+    matches = []
+    for resource in resources:
+        if not isinstance(resource, dict) or resource.get('type') != 'appClipHeaderImages':
+            raise ValueError('Invalid ASC App Clip header resource')
+        if resource.get('id') == remote_id:
+            matches.append(resource)
+    if len(matches) > 1:
+        raise ValueError('Duplicate ASC remote App Clip header identity')
+    if not matches:
+        return {'upload': {'found': False}}
+    attributes = matches[0].get('attributes')
+    if not isinstance(attributes, dict):
+        raise ValueError('Invalid ASC App Clip header attributes')
+    upload = {'found': True}
+    checksum = attributes.get('sourceFileChecksum')
+    if checksum is not None:
+        if not isinstance(checksum, str) or not re.fullmatch(r'[0-9a-f]{32}', checksum):
+            raise ValueError('Invalid ASC source checksum')
+        upload['source_checksum'] = checksum
+    state = _delivery_state(attributes, 'assetDeliveryState')
+    result = {'upload': upload, 'processing': {'processing_state': state or 'UNKNOWN'}}
+    image = attributes.get('imageAsset')
+    if image is not None:
+        if not isinstance(image, dict):
+            raise ValueError('Invalid ASC App Clip header image asset')
+        media = {}
+        for field in ('width', 'height'):
+            value = image.get(field)
+            if value is not None:
+                if type(value) is not int or value < 0:
+                    raise ValueError('Invalid ASC App Clip header dimensions')
+                media['image_' + field] = value
+        if any(media.get('image_' + field) == 0 for field in ('width', 'height')):
+            media['media_verified'] = False
+        if media:
+            result['media'] = media
+    return result
+
+
 def screenshot_observations(plan, response, scope):
     """Prepare screenshot observations from an explicit ASC executor scope, without writes."""
     from record_primitives import canonical
@@ -258,7 +325,11 @@ def screenshot_observations(plan, response, scope):
     observed = datetime.fromisoformat(scope['observed_at'])
     if observed.tzinfo is None or observed > datetime.now(timezone.utc) + timedelta(minutes=5):
         raise ValueError('ASC observation time must be timezone-aware and not in the future')
-    facts = screenshot_facts(media_response(plan, response, scope), scope['localization_id'], scope['remote_id'])
+    is_app_clip = asset.get('surface') == 'app_clip_header' or '/app_clip_header/' in f"/{asset.get('path', '')}"
+    if is_app_clip:
+        facts = app_clip_header_facts(response, scope['localization_id'], scope['remote_id'])
+    else:
+        facts = screenshot_facts(media_response(plan, response, scope), scope['localization_id'], scope['remote_id'])
     binding = {'plan_sha256': hashlib.sha256(canonical(plan)).hexdigest(),
                'target': plan['target'], 'artifact_id': scope['artifact_id'],
                'remote_id': scope['remote_id'], 'source': 'asc-cli',

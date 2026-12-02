@@ -169,7 +169,9 @@ def add_commands(subparsers):
     record.add_argument('--authorization-reference', required=True)
     record.add_argument('--confirm', choices=['APPROVE'], required=True)
     delivery = group('delivery')
-    delivery.add_parser('screenshot-plan').add_argument('--id', required=True)
+    screenshot_plan_cmd = delivery.add_parser('screenshot-plan')
+    screenshot_plan_cmd.add_argument('--id', required=True)
+    screenshot_plan_cmd.add_argument('--platform')
     delivery.add_parser('status').add_argument('--id', required=True)
     listing = delivery.add_parser('list')
     listing.add_argument('--limit', type=int, default=20)
@@ -237,6 +239,7 @@ def add_commands(subparsers):
     plan.add_argument('--archive-repository')
     plan.add_argument('--archive-path')
     plan.add_argument('--target', type=Path, required=True)
+    plan.add_argument('--upload-method', choices=('screenshot-sets', 'asset-library'), default=None)
     external_plan = publication.add_parser('plan-external')
     external_plan.add_argument('--external-archive-id', required=True)
     external_plan.add_argument('--archive-commit', required=True)
@@ -590,7 +593,7 @@ def execute(args):
                 raise ValueError('Archive commit is required unless --local-delivery is specified')
             return core.plan_publication(args.delivery_id, args.archive_commit, json.loads(local(args.target).read_text()), args.archive_remote,
                                          archive_repository=args.archive_repository, archive_path=args.archive_path,
-                                         local_delivery=args.local_delivery)
+                                         local_delivery=args.local_delivery, upload_method=getattr(args, 'upload_method', None))
         return core.publication_status(args.id, args.max_age_seconds)
     if args.command == 'approval':
         if args.action == 'record-upload':
@@ -599,7 +602,7 @@ def execute(args):
     if args.command == 'delivery':
         if args.action == 'screenshot-plan':
             from release_review import screenshot_plan
-            return screenshot_plan(core, args.id)
+            return screenshot_plan(core, args.id, platform=getattr(args, 'platform', None))
         if args.action == 'list':
             return core.list_deliveries(args.limit, args.cursor)
         if args.action == 'status':

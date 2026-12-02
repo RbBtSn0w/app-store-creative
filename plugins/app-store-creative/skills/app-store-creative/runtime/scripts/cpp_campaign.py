@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from asc_display_types import IOS_SCREENSHOT_TYPES
 from export_engine import TARGET_SPECS
 from record_primitives import canonical
 from studio_contract import inspect_png
@@ -187,11 +188,16 @@ def compile_plan(root, key, proposal=None, inventory=None):
                 required(asset, 'artifactId')
                 path = verified(root, asset)
                 if asset['role'] == 'screenshot':
+                    if target not in IOS_SCREENSHOT_TYPES:
+                        raise ValueError(f'Unsupported CPP screenshot target: {target}')
                     w, h, alpha = inspect_png(path.read_bytes())
                     if alpha:
                         raise ValueError('CPP screenshots must be opaque')
                     spec = TARGET_SPECS[target]
-                    if sorted((w, h)) != sorted((spec['width'], spec['height'])):
+                    if target.endswith('_landscape'):
+                        if (w, h) != (spec['width'], spec['height']):
+                            raise ValueError('Landscape screenshot dimensions do not match target')
+                    elif sorted((w, h)) != sorted((spec['width'], spec['height'])):
                         raise ValueError('Screenshot dimensions do not match target')
                 elif asset['role'] == 'preview' and path.suffix.lower() in ('.mov', '.mp4', '.m4v'):
                     poster = asset.get('poster')

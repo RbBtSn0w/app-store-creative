@@ -271,16 +271,27 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 return
             try:
                 import production_lifecycle
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+                if set(query) - {'platform'} or any(len(values) != 1 for values in query.values()):
+                    raise ValueError('Status only accepts one optional platform filter')
+                requested_platform = query.get('platform', [None])[0]
+                if requested_platform is not None:
+                    if requested_platform.upper() not in contract.VALID_PLATFORMS:
+                        raise ValueError(f"Unsupported platform '{requested_platform}'")
+                    requested_platform = requested_platform.upper()
                 with contract.WRITE_LOCK:
                     from configuration_layers import load
                     layers = load(self.repo_root, self.config_path)
                     reviewed_revision = '"' + layers.revision + '"'
                     config = contract.check_config(layers.config)
-                    _, input_errors = contract.input_hashes(self.repo_root, config)
+                    scoped_targets = None
+                    if requested_platform is not None:
+                        _, scoped_targets, _, _ = contract.resolve_platform_scope(config, platform=requested_platform)
+                    _, input_errors = contract.input_hashes(self.repo_root, config, targets=scoped_targets)
                     import export_engine
                     if not export_engine.find_chrome_binary():
                         input_errors.append('Install Chrome or Chromium before exporting')
-                    current = production_lifecycle.latest(self.repo_root, self.config_path)
+                    current = production_lifecycle.latest(self.repo_root, self.config_path, platform=requested_platform)
                     if load(self.repo_root, self.config_path) != layers:
                         raise ValueError('Inputs changed while checking; review and check again')
                 self._json({**self.job, **current, "production_job": dict(self.job), "running": False, "configRevision": reviewed_revision, "inputErrors": input_errors})
@@ -862,10 +873,19 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                 try:
                     def progress(completed, total, item):
                         self.job.update(completed=completed, total=total, item=item)
+                    import asc_display_types
                     import production_lifecycle
+                    from configuration_layers import load
+                    cfg_obj = load(self.repo_root, self.config_path).config
+                    export_platform = payload.get('platform')
+                    scope = payload.get('scope')
+                    platforms_map = (cfg_obj.get('publishing', {}) or {}).get('platforms') or {}
+                    if export_platform is None and scope != 'selected' and len(platforms_map) > 1 and payload.get('target'):
+                        export_platform = asc_display_types.target_platform(payload['target'])
                     result = production_lifecycle.produce(self.repo_root, self.config_path,
-                        targets=[payload['target']] if payload.get('scope') == 'selected' else None,
-                        locales=[payload['locale']] if payload.get('scope') == 'selected' else None,
+                        targets=[payload['target']] if scope == 'selected' else None,
+                        locales=[payload['locale']] if scope == 'selected' else None,
+                        platform=export_platform,
                         progress=progress, expected_revision=self.headers.get('If-Match'))
                     validation = result['validation']
                     self.job.update(running=False, completed=result['export']['total_rendered'], validation=validation,
