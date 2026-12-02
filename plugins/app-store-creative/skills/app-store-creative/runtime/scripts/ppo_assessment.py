@@ -149,10 +149,12 @@ def deployed_assets(root, config, handoff, group):
     archived = {row['path'].removeprefix('recipe/inputs/'): row['sha256'] for row in manifest['recipe_inputs']}
     if any(archived.get(name) != sha for name, sha in planned.items()):
         raise ValueError('Sealed inputs differ from the planned screenshot inputs')
+    from studio_contract import cards_for_target
     for locale in policy['locales']:
         for target in policy['targets']:
             prefix = f'{component(locale)}/{component(target)}/'
-            expected = [prefix + component(card) + '.png' for card in order]
+            target_order = [card['id'] for card in cards_for_target(reviewed, target)]
+            expected = [prefix + component(card) + '.png' for card in target_order]
             scoped = {path.removeprefix('media/') for path in declared if path.startswith('media/' + prefix)}
             if scoped != set(expected):
                 raise ValueError(f'Screenshot set differs from measured scope: {prefix}')

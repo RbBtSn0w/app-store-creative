@@ -1267,6 +1267,102 @@ class CodeReviewRegressionTests(unittest.TestCase):
             handler.do_POST()
         self.assertIsNone(mocked_produce.call_args.kwargs["platform"])
 
+    def test_pr77_codex_followup_regressions(self):
+        import artifact_lifecycle
+        import ppo_assessment
+
+        cap_ios = self.root / "cap_ios.png"
+        cap_mac = self.root / "cap_mac.png"
+        create_mock_png(cap_ios, 1320, 2868)
+        create_mock_png(cap_mac, 2880, 1800)
+
+        cfg_obj = {
+            "project": {
+                "id": "app-t16",
+                "name": "App T16",
+                "bundleId": "com.example.t16",
+                "appStoreId": "111222333",
+                "defaultLocale": "en-US",
+                "locales": ["en-US"],
+            },
+            "targets": ["iphone_6_9", "mac_16_10"],
+            "publishing": {
+                "platforms": {
+                    "IOS": {"appId": "111222333", "version": "1.0", "targets": ["iphone_6_9"]},
+                    "MAC_OS": {"appId": "444555666", "version": "2.0", "targets": ["mac_16_10"]},
+                }
+            },
+            "storage": {"releaseRoot": "releases", "publicationRoot": "pubs"},
+            "archivePolicy": {"schema_version": 1, "mediaMode": "git"},
+            "artifactPolicy": {"schema_version": 1, "mediaBudgetBytes": 1073741824},
+            "theme": {"background": {"type": "solid", "colors": ["#000000"]}},
+            "cards": [
+                {"id": "ios_hero", "headline": "iOS", "screenshot": "cap_ios.png", "targets": ["iphone_6_9"]},
+                {"id": "mac_hero", "headline": "Mac", "screenshot": "cap_mac.png", "targets": ["mac_16_10"]},
+            ],
+            "experiments": {
+                "exp_ios": {
+                    "name": "iOS Policy Exp",
+                    "trafficProportion": 50,
+                    "platform": "IOS",
+                    "policy": {"testedChange": "Test headline", "locales": ["en-US"], "targets": ["iphone_6_9"]},
+                    "treatments": {"t1": {"name": "Treatment 1"}},
+                }
+            },
+        }
+        cfg_path = self.root / "creative.t16.json"
+        cfg_path.write_text(json.dumps(cfg_obj), encoding="utf-8")
+
+        # T16: explicit --variant --execute forwards resolved platform, targets, and locales
+        with mock.patch(
+            "production_lifecycle.produce",
+            return_value={"status": "PASS", "candidate_id": "c1", "run_id": "r1"},
+        ) as mocked_produce:
+            repro_res = app_store_creative.run(
+                app_store_creative.build_parser().parse_args([
+                    "ppo", "--repo", str(self.root), "reproduce",
+                    "--config", str(cfg_path),
+                    "--experiment", "exp_ios",
+                    "--variant", "t1",
+                    "--execute",
+                ])
+            )
+        Path(repro_res["config_path"]).unlink(missing_ok=True)
+        self.assertEqual(mocked_produce.call_args.kwargs["platform"], "IOS")
+        self.assertEqual(mocked_produce.call_args.kwargs["targets"], ["iphone_6_9"])
+        self.assertEqual(mocked_produce.call_args.kwargs["locales"], ["en-US"])
+
+        # T17: deployed_assets & bind succeed when universal config scopes cards per target
+        def fake_ios_export(repo_root, config_path=None, output_dir=None, targets=None, locales=None, progress=None, expected_revision=None):
+            out = Path(output_dir)
+            rel = "en-US/iphone_6_9/ios_hero.png"
+            create_mock_png(out / rel, 1320, 2868)
+            return {
+                "status": "PASS",
+                "errors": [],
+                "total_rendered": 1,
+                "artifacts": [{
+                    "card_id": "ios_hero", "target": "iphone_6_9", "locale": "en-US",
+                    "path": str(out / rel), "name": rel, "browser_identity": {"status": "MOCK"},
+                }],
+            }
+
+        with mock.patch("export_engine.run_export", side_effect=fake_ios_export):
+            prod = production_lifecycle.produce(self.root, cfg_path, platform="IOS")
+        self.assertEqual(prod["status"], "PASS", prod.get("validation"))
+        core = artifact_lifecycle.Lifecycle.from_configuration(self.root, cfg_path)
+        approval = core.approve_design(prod["candidate_id"], prod["validation"]["id"], "owner", "human:t17")
+        delivery = core.seal(prod["candidate_id"], prod["validation"]["id"], approval["id"])
+
+        handoff_path = self.root / "t17-handoff.json"
+        handoff = ppo_experiment.compile_ppo_handoff(
+            self.root, cfg_obj, "exp_ios", delivery["id"], {"t1": delivery["id"]}, output_path=handoff_path
+        )
+        binding = ppo_assessment.bind(self.root, cfg_obj, handoff_path, "111222333", "asc-exp-1", {"t1": "remote-t1"})
+        self.assertIn("en-US/iphone_6_9/ios_hero.png", binding["assets"]["original"])
+        self.assertNotIn("en-US/iphone_6_9/mac_hero.png", binding["assets"]["original"])
+        self.assertEqual(set(handoff["policy"]["targets"]), {"iphone_6_9"})
+
 
 if __name__ == "__main__":
     unittest.main()

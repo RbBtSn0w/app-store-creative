@@ -242,7 +242,15 @@ def run(args):
                                                      dir=root, encoding="utf-8", delete=False) as config_file:
                         json.dump(derived, config_file, indent=2, ensure_ascii=False)
                         cfg_path = Path(config_file.name)
-                production_options = dict(measured_scope, expected_screenshots=expected_assets) if measured_scope else {}
+                if measured_scope:
+                    production_options = dict(measured_scope, expected_screenshots=expected_assets)
+                else:
+                    production_options = {
+                        "targets": list(plan["scope"]["targets"]),
+                        "locales": list(plan["scope"]["locales"]),
+                    }
+                    if plan["project"].get("platform"):
+                        production_options["platform"] = plan["project"]["platform"]
                 result = managed_produce(production_root, cfg_path, experiment_provenance=plan['provenance'], **production_options)
                 result["config_path"] = str(cfg_path)
                 result["provenance"] = plan["provenance"]
