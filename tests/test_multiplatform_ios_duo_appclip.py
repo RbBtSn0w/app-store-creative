@@ -1092,6 +1092,181 @@ class CodeReviewRegressionTests(unittest.TestCase):
         bgm_args = app_store_creative.build_parser().parse_args(["bgm", "scan", "--repo", str(self.root)])
         self.assertEqual(bgm_args.repo, self.root)
 
+    def test_pr77_review_findings_regressions(self):
+        import ppo_assessment
+        import studio_server
+        from unittest.mock import Mock
+
+        # T2 / T9: publication_assets poster timecode precedence (global < locale < global.targets < locale.targets)
+        pub_assets = publication_lifecycle.publication_assets(
+            {
+                "assets": [{
+                    "path": "media/en-US/iphone_6_9/preview/app_preview.mp4",
+                    "artifact_id": "a" * 32,
+                    "role": "preview",
+                    "sha256": "b" * 64,
+                }]
+            },
+            {
+                "previewVideo": {
+                    "enabled": True,
+                    "posterFrameTimeCode": "00:00:01:00",
+                    "targets": {"iphone_6_9": {"source": "v.mov", "posterFrameTimeCode": "00:00:07:00"}},
+                },
+                "localizations": {
+                    "en-US": {"previewVideo": {"posterFrameTimeCode": "00:00:03:00"}}
+                },
+            },
+        )
+        self.assertEqual(pub_assets[0]["poster_frame_time_code"], "00:00:07:00")
+
+        # T3: ppo_assessment.reproduction_project prunes incompatible publishing.platforms
+        rel_dir = self.root / "rel/app-u/IOS/1.0/del-win"
+        (rel_dir / "recipe/inputs").mkdir(parents=True)
+        cap = self.root / "cap.png"
+        create_mock_png(cap, 1320, 2868)
+        cap_sha = studio_contract.digest(cap.read_bytes())
+        (rel_dir / "recipe/inputs/cap.png").write_bytes(cap.read_bytes())
+        (rel_dir / "manifest.json").write_text(json.dumps({
+            "recipe_inputs": [{"path": "recipe/inputs/cap.png", "sha256": cap_sha}]
+        }))
+        uni_cfg = {
+            "project": {"id": "app-u", "name": "App U", "bundleId": "com.example.u", "defaultLocale": "en-US", "locales": ["en-US"]},
+            "targets": ["iphone_6_9", "mac_16_10"],
+            "publishing": {
+                "platforms": {
+                    "IOS": {"appId": "111", "version": "1.0", "targets": ["iphone_6_9"]},
+                    "MAC_OS": {"appId": "222", "version": "2.0", "targets": ["mac_16_10"]},
+                }
+            },
+            "storage": {"releaseRoot": "rel", "publicationRoot": "pub"},
+            "theme": {"background": {"type": "solid", "colors": ["#000"]}},
+            "cards": [{"id": "hero", "headline": "Hi", "screenshot": "cap.png"}],
+        }
+        repro_root, repro_cfg_path = ppo_assessment.reproduction_project(
+            self.root,
+            uni_cfg,
+            {
+                "project": {"id": "app-u", "platform": "IOS", "version": "1.0"},
+                "selected_delivery": "del-win",
+                "selected_treatment": "t1",
+                "measured_scope": {"targets": ["iphone_6_9"], "locales": ["en-US"]},
+            },
+            uni_cfg,
+            execute=True,
+        )
+        repro_cfg = json.loads(repro_cfg_path.read_text())
+        self.assertEqual(list(repro_cfg["publishing"]["platforms"].keys()), ["IOS"])
+        studio_contract.check_config(repro_cfg)
+
+        # T4: _resolve_repo_media rejects symlinked parent directory
+        real_dir = self.root / "outside_dir"
+        real_dir.mkdir(exist_ok=True)
+        (real_dir / "clip.mov").write_bytes(b"mov")
+        sym_dir = self.root / "media_symlink_dir"
+        sym_dir.symlink_to(real_dir)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            video_engine._resolve_repo_media(self.root, "media_symlink_dir/clip.mov", "Preview source")
+
+        # T13: app_clip_header_facts requires explicit localization identity
+        missing_loc_resp = {
+            "data": {
+                "type": "appClipHeaderImages",
+                "id": "hdr-1",
+                "attributes": {"assetDeliveryState": {"state": "COMPLETE"}},
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "identify its localization"):
+            asc_observation_adapter.app_clip_header_facts(missing_loc_resp, "loc-clip-1", "hdr-1")
+        rel_loc_resp = {
+            "data": {
+                "type": "appClipHeaderImages",
+                "id": "hdr-1",
+                "attributes": {"assetDeliveryState": {"state": "COMPLETE"}},
+                "relationships": {"appClipDefaultExperienceLocalization": {"data": {"type": "loc", "id": "loc-clip-2"}}},
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "differs from the requested scope"):
+            asc_observation_adapter.app_clip_header_facts(rel_loc_resp, "loc-clip-1", "hdr-1")
+
+        # T6 & T7: policy experiment keeps platform appId and compile_reproduction_plan scopes targets
+        policy_uni = json.loads(json.dumps(uni_cfg))
+        policy_uni["publishing"]["platforms"]["IOS"]["appId"] = "999888"
+        policy_uni["experiments"] = {
+            "exp_p": {
+                "name": "Policy Exp",
+                "trafficProportion": 50,
+                "platform": "IOS",
+                "policy": {"testedChange": "Hero headline", "locales": ["en-US"], "targets": ["iphone_6_9"]},
+                "treatments": {"t1": {"name": "T1"}},
+            }
+        }
+        policy_handoff = ppo_experiment.compile_ppo_handoff(self.root, policy_uni, "exp_p", "del-base", {"t1": "del-win"})
+        self.assertEqual(policy_handoff["project"]["app_id"], "999888")
+        repro_plan = ppo_experiment.ppo_reproduce_plan(policy_uni, "exp_p", "t1")
+        self.assertEqual(repro_plan["scope"]["targets"], ["iphone_6_9"])
+
+        # T8: resolve_platform_scope rejects undeclared mapped target on inferred platform
+        with self.assertRaisesRegex(ValueError, "does not belong to platform IOS"):
+            studio_contract.resolve_platform_scope(uni_cfg | {"targets": ["iphone_6_9", "ipad_13", "mac_16_10"]}, targets=["ipad_13"])
+
+        # T12: publishing.platforms rejects TV_OS/VISION_OS with clear error
+        tv_cfg = json.loads(json.dumps(uni_cfg))
+        tv_cfg["publishing"]["platforms"] = {"TV_OS": {"version": "1.0"}}
+        with self.assertRaisesRegex(ValueError, "not supported yet"):
+            studio_contract.check_config(tv_cfg)
+
+        # T11: release_review.screenshot_plan rejects mismatched platform config
+        class _FakeCore:
+            def __init__(self, root_path, cfg_obj):
+                self.paths = Mock(project=root_path)
+                self.config = cfg_obj
+                self._delivery = {
+                    "id": "del-mac",
+                    "project_id": "app-u",
+                    "target": {"platform": "MAC_OS", "version": "2.0"},
+                }
+            def _read(self, kind, ident):
+                return self._delivery
+
+        with self.assertRaisesRegex(ValueError, "same project and platform"):
+            release_review.screenshot_plan(
+                _FakeCore(self.root, {
+                    "project": {"id": "app-u", "name": "U", "bundleId": "com.example.u"},
+                    "targets": ["iphone_6_9"],
+                    "cards": [{"id": "hero", "screenshot": "cap.png"}],
+                }),
+                "del-mac",
+            )
+
+        # T15 (server guard): google_play target in multi-platform project does not pass ANDROID to resolve_platform_scope
+        gp_cfg = {
+            "project": {"id": "app-u", "name": "U", "bundleId": "com.example.u", "defaultLocale": "en-US", "locales": ["en-US"]},
+            "targets": ["iphone_6_9", "mac_16_10", "google_play_phone"],
+            "publishing": {"platforms": {"IOS": {"version": "1.0", "targets": ["iphone_6_9"]}, "MAC_OS": {"version": "2.0", "targets": ["mac_16_10"]}}},
+            "theme": {"background": {"type": "solid", "colors": ["#000"]}},
+            "cards": [{"id": "hero", "headline": "Hi", "screenshot": "cap.png"}],
+        }
+        gp_cfg_path = self.root / "creative.gp.json"
+        gp_cfg_path.write_text(json.dumps(gp_cfg))
+        handler = object.__new__(studio_server.StudioRequestHandler)
+        handler.repo_root = self.root
+        handler.config_path = gp_cfg_path
+        handler.path = "/api/export"
+        handler.job = {}
+        raw_body = json.dumps({"scope": "all", "target": "google_play_phone", "locale": "en-US"}).encode()
+        import configuration_layers
+        rev = '"' + configuration_layers.load(self.root, gp_cfg_path).revision + '"'
+        handler.headers = {"Content-Type": "application/json", "Content-Length": str(len(raw_body)), "If-Match": rev}
+        handler.connection = Mock()
+        import io
+        handler.rfile = io.BytesIO(raw_body)
+        handler._local_request = Mock(return_value=True)
+        handler._json = Mock()
+        with mock.patch("production_lifecycle.produce", return_value={"status": "PASS", "validation": {"status": "PASS", "errors": []}, "export": {"total_rendered": 1}, "candidate_id": "c1", "run_id": "r1"}) as mocked_produce:
+            handler.do_POST()
+        self.assertIsNone(mocked_produce.call_args.kwargs["platform"])
+
 
 if __name__ == "__main__":
     unittest.main()

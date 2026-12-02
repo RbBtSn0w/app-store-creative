@@ -165,6 +165,8 @@ def check_publishing(config):
             if not isinstance(raw_key, str) or raw_key.upper() not in VALID_PLATFORMS:
                 raise ValueError(f"publishing.platforms key '{raw_key}' must be one of {', '.join(VALID_PLATFORMS)}")
             norm_key = raw_key.upper()
+            if norm_key in ('TV_OS', 'VISION_OS'):
+                raise ValueError(f"publishing.platforms.{raw_key} is not supported yet; no {norm_key} targets are registered")
             if norm_key in seen_platforms:
                 raise ValueError(f"Duplicate publishing.platforms entry for {norm_key}")
             seen_platforms.add(norm_key)
@@ -234,6 +236,10 @@ def resolve_platform_scope(config, platform=None, targets=None):
         if len(inferred) == 1:
             plat = next(iter(inferred))
             plat_cfg = platforms_map.get(plat, {})
+            if 'targets' in plat_cfg:
+                for t in targets:
+                    if t not in plat_cfg['targets']:
+                        raise ValueError(f"Target '{t}' does not belong to platform {plat}")
             version = plat_cfg.get('version') or publishing.get('version') or 'draft'
             return plat, list(targets), version, plat_cfg
         if len(inferred) > 1:

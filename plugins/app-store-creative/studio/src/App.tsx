@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CaptureCopy } from './CaptureCopy';
 import { OpeningStory } from './OpeningStory';
 import { CardView } from './components/CardView';
-import { CreativeConfig, TargetDevice, TARGET_DIMENSIONS, targetPlatform, CardConfig, CardOffset } from './types';
+import { CreativeConfig, TargetDevice, TARGET_DIMENSIONS, publishingPlatformForTarget, CardConfig, CardOffset } from './types';
 import { cardsForTarget, defaultCardLayout, localizedFields, resolveCard, updateVariant } from './project';
 import { releaseState } from './releaseState';
 import { ExportView } from './ExportView';
@@ -89,6 +89,8 @@ export const App: React.FC = () => {
   const [syncingCritique, setSyncingCritique] = useState(false);
 
   const state = useRef(config); state.current = config;
+  const targetRef = useRef<TargetDevice>(target); targetRef.current = target;
+  const statusRequestGen = useRef(0);
   const revision = useRef<string | undefined>(undefined);
   const version = useRef(0);
   const draftDirty = useRef(dirty); draftDirty.current = dirty;
@@ -102,28 +104,34 @@ export const App: React.FC = () => {
 
   const refreshStatus = useCallback(async (platformOverride?: string) => {
     const reviewedRevision = revision.current;
+    const reqGen = ++statusRequestGen.current;
     const currentCfg = state.current;
-    const isMulti = Object.keys(currentCfg?.publishing?.platforms || {}).length > 1;
-    const plat = platformOverride ?? (isMulti ? targetPlatform(target) : undefined);
+    const plat = platformOverride ?? publishingPlatformForTarget(currentCfg, targetRef.current);
     const statusPath = plat ? `/api/status?platform=${encodeURIComponent(plat)}` : '/api/status';
     try { const { body } = await request(statusPath);
-      if (reviewedRevision !== revision.current) return;
+      const activePlat = publishingPlatformForTarget(state.current, targetRef.current);
+      if (reviewedRevision !== revision.current || reqGen !== statusRequestGen.current || plat !== activePlat) return;
       setStatus(body);
       if (body.configRevision && body.configRevision !== reviewedRevision) setError(current => current || 'Project changed outside this tab. Keep your draft or reload before saving.');
       else if (body.error) setError(current => current || body.error);
-    } catch (reason) { setStatus({}); setError(current => current || `Could not check current files: ${(reason as Error).message}. Try again.`); }
-  }, [target]);
+    } catch (reason) {
+      if (reqGen === statusRequestGen.current) {
+        setStatus({}); setError(current => current || `Could not check current files: ${(reason as Error).message}. Try again.`);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     request('/api/config').then(({ body, revision: next }) => {
       revision.current = next;
       if (body.cards && body.project) {
         const initialTarget = (body.targets?.[0] || 'iphone_6_9') as TargetDevice;
-        const isMulti = Object.keys(body.publishing?.platforms || {}).length > 1;
+        const initialVisible = cardsForTarget(body, initialTarget);
         state.current = body;
+        targetRef.current = initialTarget;
         setConfig(body); setTarget(initialTarget);
-        setLocale(body.project.defaultLocale || 'en-US'); setSelected(body.cards[0]?.id || '');
-        if (!exporting) void refreshStatus(isMulti ? targetPlatform(initialTarget) : undefined);
+        setLocale(body.project.defaultLocale || 'en-US'); setSelected(initialVisible[0]?.id || body.cards[0]?.id || '');
+        if (!exporting) void refreshStatus(publishingPlatformForTarget(body, initialTarget));
       } else if (!exporting) { setConfig(initialProject()); setCreating(true); }
       else setError('No project is configured');
     }).catch(reason => setError(reason.message)).finally(() => setLoading(false));
@@ -132,9 +140,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (exporting || creating || !config) return;
     if (Object.keys(config.publishing?.platforms || {}).length > 1) {
-      void refreshStatus(targetPlatform(target));
+      setStatus({});
+      void refreshStatus(publishingPlatformForTarget(config, target));
     }
   }, [target]);
+  useEffect(() => {
+    if (!config) return;
+    const visible = cardsForTarget(config, target);
+    if (visible.length > 0 && !visible.some(card => card.id === selected)) {
+      setSelected(visible[0].id);
+    }
+  }, [config, target, selected]);
   useEffect(() => {
     updateCritique({ type: 'start' });
     const generation = critiqueRef.current.generation;
@@ -215,10 +231,10 @@ export const App: React.FC = () => {
       if (version.current !== startedAt) throw new Error('Changes arrived while saving. Review and export again.');
       const health = await request('/api/health');
       if (!health.body.chrome) throw new Error('Install Chrome or Chromium before exporting. Your project is saved.');
-      const isMulti = Object.keys(state.current?.publishing?.platforms || {}).length > 1;
+      const plat = publishingPlatformForTarget(state.current, target);
       const { body } = await request('/api/export', {
         scope, target, locale,
-        ...(isMulti ? { platform: targetPlatform(target) } : {}),
+        ...(plat ? { platform: plat } : {}),
       }, revision.current, 30 * 60 * 1000);
       setStatus({ validation: body.validation, candidate_id: body.result?.candidate_id, run_id: body.result?.run_id });
       if (!body.ok) throw new Error(body.result?.errors?.join('\n') || 'Export needs attention');
@@ -229,7 +245,9 @@ export const App: React.FC = () => {
   const importFiles = async (files: FileList | File[], replace = false) => {
     if (!state.current) return;
     setOperation('import'); setBusy(true); setError('');
-    const assignmentTarget = target, assignmentLocale = locale, assignmentId = selected;
+    const assignmentTarget = target, assignmentLocale = locale;
+    const visibleAtStart = cardsForTarget(state.current, assignmentTarget);
+    const assignmentId = visibleAtStart.find(card => card.id === selected)?.id || visibleAtStart[0]?.id || '';
     try {
       for (const [index, file] of Array.from(files).entries()) {
         const { body } = await request('/api/assets', { name: file.name, data: await fileData(file) });
@@ -259,8 +277,7 @@ export const App: React.FC = () => {
 
   const visibleCards = cardsForTarget(config, target);
   const active = visibleCards.find(card => card.id === selected) || visibleCards[0];
-  const multiPlatform = Object.keys(config.publishing?.platforms || {}).length > 1;
-  const activePlatform = targetPlatform(target);
+  const activePlatform = publishingPlatformForTarget(config, target);
   const critiqueNotice = active ? critique.notices[active.id] : '';
   const resolved = active ? resolveCard(config, active, target, locale) : undefined;
   const fields = active ? localizedFields(config, active, target, locale) : {};
@@ -390,7 +407,7 @@ export const App: React.FC = () => {
           <div className="flex gap-2">
             <button disabled={busy || saving} onClick={() => save().catch(reason => setError(reason.message))}>{saving ? 'Saving…' : 'Save project'}</button>
             <button disabled={busy || saving || !visibleCards.length} onClick={() => exportProject('selected')}>Export selected set</button>
-            <button className="primary" disabled={busy || saving || !visibleCards.length} onClick={() => exportProject('all')}>{multiPlatform ? `Export ${activePlatform} matrix` : 'Export full matrix'}</button>
+            <button className="primary" disabled={busy || saving || !visibleCards.length} onClick={() => exportProject('all')}>{activePlatform ? `Export ${activePlatform} matrix` : 'Export full matrix'}</button>
           </div>
         </div>
       )}

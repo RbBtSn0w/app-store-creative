@@ -143,6 +143,13 @@ export function targetPlatform(target: TargetDevice): 'IOS' | 'MAC_OS' | 'ANDROI
   return 'IOS';
 }
 
+export function publishingPlatformForTarget(config: CreativeConfig | null, target: TargetDevice): string | undefined {
+  const entries = Object.keys(config?.publishing?.platforms || {});
+  if (entries.length <= 1) return undefined;
+  const plat = targetPlatform(target);
+  return entries.some(key => key.toUpperCase() === plat) ? plat : undefined;
+}
+
 export interface BackgroundConfig {
   type: 'solid' | 'gradient' | 'mesh' | 'image';
   colors?: string[];

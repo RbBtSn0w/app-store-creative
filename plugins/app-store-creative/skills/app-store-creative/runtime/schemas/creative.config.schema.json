@@ -503,14 +503,12 @@
         },
         "platforms": {
           "type": "object",
-          "description": "Per-platform publishing scopes for universal apps (keys: IOS, MAC_OS, TV_OS, VISION_OS).",
+          "description": "Per-platform publishing scopes for universal apps (supported keys: IOS, MAC_OS).",
           "minProperties": 1,
           "propertyNames": {
             "enum": [
               "IOS",
-              "MAC_OS",
-              "TV_OS",
-              "VISION_OS"
+              "MAC_OS"
             ]
           },
           "additionalProperties": {

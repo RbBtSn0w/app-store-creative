@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cardsForTarget, defaultCardLayout, resolveCard, updateVariant } from './project';
-import { targetPlatform, type CreativeConfig } from './types';
+import { publishingPlatformForTarget, targetPlatform, type CreativeConfig } from './types';
 
 const config: CreativeConfig = {
   project: { id: 'demo', name: 'Demo', bundleId: 'com.example.demo', defaultLocale: 'en-US', locales: ['en-US', 'zh-Hans'] },
@@ -154,6 +154,17 @@ describe('reviewed target and locale assignments', () => {
       },
     };
     expect(resolveCard(withPreview, withPreview.cards[0], 'iphone_6_9', 'zh-Hans').headline).toBe('中文标题');
+  });
+  it('resolves publishingPlatformForTarget only for configured platforms in multi-platform mode', () => {
+    const multi: CreativeConfig = {
+      ...config,
+      targets: ['iphone_6_9', 'mac_16_10', 'google_play_phone'],
+      publishing: { platforms: { IOS: { version: '1.0' }, MAC_OS: { version: '2.0' } } },
+    };
+    expect(publishingPlatformForTarget(multi, 'iphone_6_9')).toBe('IOS');
+    expect(publishingPlatformForTarget(multi, 'mac_16_10')).toBe('MAC_OS');
+    expect(publishingPlatformForTarget(multi, 'google_play_phone')).toBeUndefined();
+    expect(publishingPlatformForTarget(config, 'iphone_6_9')).toBeUndefined();
   });
 });
 

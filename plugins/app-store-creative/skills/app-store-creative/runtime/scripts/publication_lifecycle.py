@@ -95,14 +95,14 @@ def publication_assets(manifest, config, package=None, prefix='', target=None):
             # Check target-scoped preview path: media/<locale>/<target>/preview/app_preview.mp4
             if len(parts) >= 5 and parts[0] == 'media' and parts[3] == 'preview':
                 p_locale, p_target = parts[1], parts[2]
+                l_cfg = config.get('localizations', {}).get(p_locale, {})
+                l_pv = l_cfg.get('previewVideo') if isinstance(l_cfg, dict) else None
+                if isinstance(l_pv, dict) and 'posterFrameTimeCode' in l_pv:
+                    time_code = l_pv['posterFrameTimeCode']
                 g_t = config.get('previewVideo', {}).get('targets', {}).get(p_target, {})
                 if isinstance(g_t, dict) and 'posterFrameTimeCode' in g_t:
                     time_code = g_t['posterFrameTimeCode']
-                l_cfg = config.get('localizations', {}).get(p_locale, {})
-                if isinstance(l_cfg, dict) and isinstance(l_cfg.get('previewVideo'), dict):
-                    l_pv = l_cfg['previewVideo']
-                    if 'posterFrameTimeCode' in l_pv:
-                        time_code = l_pv['posterFrameTimeCode']
+                if isinstance(l_pv, dict):
                     l_t = l_pv.get('targets', {}).get(p_target, {})
                     if isinstance(l_t, dict) and 'posterFrameTimeCode' in l_t:
                         time_code = l_t['posterFrameTimeCode']

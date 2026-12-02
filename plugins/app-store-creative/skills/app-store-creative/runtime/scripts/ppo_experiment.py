@@ -454,7 +454,7 @@ def compile_ppo_handoff(
         handoff.update(policy=copy.deepcopy(spec['policy']), experiment_sha256=assessment.checksum(spec),
                        recipe_sha256=assessment.recipe_digest(base_config),
                        publisher_steps=["Set and verify the screenshot order in App Store Connect for each measured locale and target before binding the experiment."])
-        handoff['project']['app_id'] = project.get('appStoreId')
+        handoff['project']['app_id'] = plat_cfg.get("appId") or publishing.get("appId") or project.get("appStoreId")
         order = [assessment.component(card['id']) for card in base_config.get('cards', [])]
         for group in [handoff['control'], *treatments_payload]:
             treatment = spec['treatments'].get(group.get('id'), {})
@@ -525,7 +525,13 @@ def ppo_reproduce_plan(
     plat_cfg = platforms_map.get(resolved_platform.upper(), {})
     version = plat_cfg.get("version") or publishing.get("version") or "1.0"
     locales = derived.get("project", {}).get("locales", ["en-US"])
-    targets = derived.get("targets", ["iphone_6_9"])
+    all_targets = list(derived.get("targets", ["iphone_6_9"]))
+    from asc_display_types import target_platform
+    if "targets" in plat_cfg:
+        targets = [t for t in plat_cfg["targets"] if t in all_targets]
+    else:
+        matched = [t for t in all_targets if target_platform(t) == resolved_platform.upper()]
+        targets = matched or all_targets
     if measured_scope:
         locales, targets = measured_scope['locales'], measured_scope['targets']
     plan = {

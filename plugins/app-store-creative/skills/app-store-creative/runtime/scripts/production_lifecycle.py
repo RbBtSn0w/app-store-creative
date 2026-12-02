@@ -58,8 +58,15 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
 
         for src in set(pv_sources):
             name = relative_name(src)
+            current = root
+            has_symlink = False
+            for part in Path(name).parts:
+                current = current / part
+                if current.is_symlink():
+                    has_symlink = True
+                    break
             path = root / name
-            if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root):
+            if has_symlink or not path.is_file() or not path.resolve().is_relative_to(root):
                 input_errors.append('Preview source must be a managed local regular file')
             else:
                 sources[name] = digest(path)

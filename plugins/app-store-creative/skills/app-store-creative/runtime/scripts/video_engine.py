@@ -211,10 +211,12 @@ def _resolve_repo_media(repo_root: Path, rel_path: Any, label: str) -> Path:
     if candidate_rel.is_absolute():
         raise ValueError(f"{label} escapes project root: {rel_path}")
     root_resolved = repo_root.resolve()
-    raw_candidate = root_resolved / candidate_rel
-    if raw_candidate.is_symlink():
-        raise ValueError(f"{label} cannot be a symlink: {rel_path}")
-    resolved = raw_candidate.resolve()
+    current = root_resolved
+    for part in candidate_rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"{label} cannot be a symlink: {rel_path}")
+    resolved = (root_resolved / candidate_rel).resolve()
     if not resolved.is_relative_to(root_resolved):
         raise ValueError(f"{label} escapes project root: {rel_path}")
     return resolved

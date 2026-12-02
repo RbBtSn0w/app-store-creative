@@ -337,6 +337,24 @@ def reproduction_project(root, config, result, derived, execute):
     for localization in recipe.get('localizations', {}).values():
         localization.pop('previewVideo', None)
     recipe['targets'] = scope['targets']
+    publishing = recipe.get('publishing')
+    if isinstance(publishing, dict) and isinstance(publishing.get('platforms'), dict):
+        plat_key = str(project.get('platform') or '').upper()
+        pruned_platforms = {}
+        for k, entry in publishing['platforms'].items():
+            if isinstance(k, str) and k.upper() == plat_key and isinstance(entry, dict):
+                updated_entry = dict(entry)
+                if 'targets' in updated_entry and isinstance(updated_entry['targets'], list):
+                    scoped = [t for t in updated_entry['targets'] if t in scope['targets']]
+                    if scoped:
+                        updated_entry['targets'] = scoped
+                    else:
+                        updated_entry.pop('targets', None)
+                pruned_platforms[k] = updated_entry
+        if pruned_platforms:
+            publishing['platforms'] = pruned_platforms
+        else:
+            publishing.pop('platforms', None)
     recipe['project']['locales'] = scope['locales']
     if recipe['project'].get('defaultLocale', 'en-US') not in scope['locales']:
         recipe['project']['defaultLocale'] = scope['locales'][0]

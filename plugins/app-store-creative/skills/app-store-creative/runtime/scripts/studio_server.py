@@ -881,7 +881,9 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                     scope = payload.get('scope')
                     platforms_map = (cfg_obj.get('publishing', {}) or {}).get('platforms') or {}
                     if export_platform is None and scope != 'selected' and len(platforms_map) > 1 and payload.get('target'):
-                        export_platform = asc_display_types.target_platform(payload['target'])
+                        inferred_plat = asc_display_types.target_platform(payload['target'])
+                        if inferred_plat in contract.VALID_PLATFORMS:
+                            export_platform = inferred_plat
                     result = production_lifecycle.produce(self.repo_root, self.config_path,
                         targets=[payload['target']] if scope == 'selected' else None,
                         locales=[payload['locale']] if scope == 'selected' else None,

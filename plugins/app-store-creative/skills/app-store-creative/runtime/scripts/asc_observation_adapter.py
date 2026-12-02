@@ -269,8 +269,21 @@ def app_clip_header_facts(response, localization_id, remote_id):
     if len(matches) > 1:
         raise ValueError('Duplicate ASC remote App Clip header identity')
     if not matches:
+        if not loc_fields:
+            raise ValueError('ASC App Clip header response must identify its localization')
         return {'upload': {'found': False}}
-    attributes = matches[0].get('attributes')
+    matched = matches[0]
+    rel_loc_id = None
+    relationships = matched.get('relationships')
+    if isinstance(relationships, dict):
+        loc_rel = relationships.get('appClipDefaultExperienceLocalization')
+        if isinstance(loc_rel, dict) and isinstance(loc_rel.get('data'), dict):
+            rel_loc_id = loc_rel['data'].get('id')
+    if rel_loc_id is not None and rel_loc_id != localization_id:
+        raise ValueError('ASC response localization differs from the requested scope')
+    if not loc_fields and rel_loc_id is None:
+        raise ValueError('ASC App Clip header response must identify its localization')
+    attributes = matched.get('attributes')
     if not isinstance(attributes, dict):
         raise ValueError('Invalid ASC App Clip header attributes')
     upload = {'found': True}

@@ -109,7 +109,7 @@ as a retry source; previous partial artifacts remain immutable evidence.
 
 ### Official App Preview Dimensions by Target Family (Issue #76)
 
-Use `previewVideo.targets.<target>` (emitting `{locale}/{target}/preview/app_preview.mp4`) when shipping multiple device families or orientations from one project. Verified live Apple `asc asset-library specs` dimensions (0–3 optional previews per placement group, `PT5S`–`PT30S`, 15–30s recommended, `23–30 fps`, Stereo AAC audio required, ≤500 MB):
+Use `previewVideo.targets.<target>` (emitting `{locale}/{target}/preview/app_preview.mp4`) when shipping multiple device families or orientations from one project. Verified live Apple `asc asset-library specs` dimensions (0–3 optional previews per placement group, `15–30s` required by Apple App Preview specs and `validator.py` — note `asc asset-library specs` reports a raw container range of `PT5S`–`PT30S`, which does not make <15s previews valid for submission — `23–30 fps`, Stereo AAC audio required, ≤500 MB):
 - **iPhone 6.9" / 6.7" / 6.5" (`IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE` etc.) & iPhone Duo (`IPHONE_DUO_PROFILE`)**: `886x1920` (portrait, `6:13`) or `1920x886` (landscape, `13:6`)
 - **iPhone 5.5"**: `1080x1920` (portrait, `9:16`) or `1920x1080` (landscape, `16:9`)
 - **iPad 13" / 12.9" / 11"**: `1200x1600` (portrait, `3:4`) or `1600x1200` (landscape, `4:3`)

@@ -70,7 +70,9 @@ def screenshot_plan(core, baseline_id, platform=None):
     elif 'targets' in config:
         scoped_platform = resolved_platform
         matched = [t for t in config['targets'] if target_platform(t) == resolved_platform]
-        current_targets = matched or list(config['targets'])
+        if not matched and config['targets']:
+            raise ValueError('Choose a baseline from the same project and platform')
+        current_targets = matched
     else:
         scoped_platform = release_platform(config)
         current_targets = None
