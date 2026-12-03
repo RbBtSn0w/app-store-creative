@@ -13,45 +13,24 @@ import studio_contract as contract
 import video_engine
 
 
-def _effective_previews(config, locales=None):
-    """Return the merged previewVideo declarations enabled for the selected locales."""
-    global_pv = config.get('previewVideo') or {}
-    if not isinstance(global_pv, dict):
-        raise ValueError('Configuration previewVideo must be an object')
-    global_enabled = global_pv.get('enabled', False)
-    localizations = config.get('localizations', {})
-    has_locale_previews = isinstance(localizations, dict) and any(
-        isinstance(l_cfg, dict) and 'previewVideo' in l_cfg for l_cfg in localizations.values()
-    )
-    effective_pvs = []
-    if has_locale_previews:
-        project_locales = config.get('project', {}).get('locales', [])
-        all_locales = set(project_locales)
-        if isinstance(localizations, dict):
-            all_locales.update(localizations.keys())
-        if locales is not None:
-            all_locales = all_locales.intersection(set(locales))
-        for loc in all_locales:
-            l_cfg = localizations.get(loc, {}) if isinstance(localizations, dict) else {}
-            l_pv = l_cfg.get('previewVideo', {}) if isinstance(l_cfg, dict) else {}
-            merged = {**global_pv, **l_pv}
-            if merged.get('enabled', global_enabled):
-                effective_pvs.append(merged)
-    elif global_enabled:
-        effective_pvs.append(global_pv)
-    return effective_pvs
+def _effective_previews(config, locales=None, targets=None):
+    """Return the merged previewVideo declarations enabled for the selected targets and locales."""
+    return [entry["config"] for entry in video_engine.resolve_preview_entries(config, targets=targets, locales=locales)]
 
 
 def produce(root, config_path=None, targets=None, locales=None, with_video=False,
             progress=None, expected_revision=None, experiment_provenance=None,
-            require_declared_video=False, expected_screenshots=None):
+            require_declared_video=False, expected_screenshots=None, platform=None):
     root = Path(root).resolve(); cfg = Path(config_path or root / 'creative.config.json').resolve()
     core = Lifecycle.from_configuration(root, cfg)
     raw = core._configuration_layers.project_bytes
     if expected_revision is not None and expected_revision != '"' + core._configuration_layers.revision + '"':
         raise ValueError('Project changed after review; save and export again')
     config = contract.check_config(core.config)
-    effective_pvs = _effective_previews(config, locales)
+    resolved_platform, active_targets, version, _ = contract.resolve_platform_scope(
+        config, platform=platform, targets=targets
+    )
+    effective_pvs = _effective_previews(config, locales, targets=active_targets)
     if require_declared_video and effective_pvs and not with_video:
         raise ValueError(f'{cfg.name} enables previewVideo; rerun export with --with-video '
                          '(or set previewVideo.enabled to false) so the declared preview is produced')
@@ -60,27 +39,43 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
         for epv in effective_pvs:
             if epv.get('posterRequired'):
                 timestamp_from_time_code(epv.get('posterFrameTimeCode'), epv.get('fps', 30))
-    publishing = config.get('publishing', {})
-    platform = contract.release_platform(config)
-    sources, input_errors = contract.input_hashes(root, config, targets, locales)
+    project_locales = list(config.get('project', {}).get('locales', ['en-US']))
+    if locales is not None:
+        unknown_locales = [loc for loc in locales if loc not in project_locales]
+        if unknown_locales:
+            raise ValueError('Unknown project locale(s): ' + ', '.join(unknown_locales))
+    sources, input_errors = contract.input_hashes(root, config, active_targets, locales)
     if with_video:
         pv_sources = []
         for epv in effective_pvs:
-            if epv.get('source'):
-                pv_sources.append(epv['source'])
+            src = epv.get('source')
+            if not src:
+                input_errors.append('Preview source must be a managed local regular file')
+            else:
+                pv_sources.append(src)
             if epv.get('audioSource') or epv.get('audio_source'):
                 pv_sources.append(epv.get('audioSource') or epv.get('audio_source'))
 
-        if effective_pvs and not pv_sources:
-            input_errors.append('Preview source must be a managed local regular file')
         for src in set(pv_sources):
             name = relative_name(src)
+            current = root
+            has_symlink = False
+            for part in Path(name).parts:
+                current = current / part
+                if current.is_symlink():
+                    has_symlink = True
+                    break
             path = root / name
-            if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root):
+            if has_symlink or not path.is_file() or not path.resolve().is_relative_to(root):
                 input_errors.append('Preview source must be a managed local regular file')
             else:
                 sources[name] = digest(path)
-    run = core.start_run({'platform': platform, 'version': publishing.get('version') or 'draft'}, source_hashes=sources)
+    run_target = {'platform': resolved_platform, 'version': version}
+    if active_targets != config.get('targets', ['iphone_6_9']):
+        run_target['targets'] = list(active_targets)
+    if locales is not None and set(locales) != set(project_locales):
+        run_target['locales'] = list(locales)
+    run = core.start_run(run_target, source_hashes=sources)
     attempt = core.start_attempt(run['id'], 'export', 'creative-producer')
     work = core.work_path(attempt['id']); input_root = work / 'inputs'; outputs = work / 'outputs'
     source_ids = []; original_hashes = {}
@@ -111,12 +106,14 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
             write_snapshot_index(input_root, sources)
             input_cfg = input_root / 'creative.config.json'; input_cfg.write_bytes(canonical(config))
             result = export_engine.run_export(input_root, input_cfg, output_dir=outputs,
-                                             targets=targets, locales=locales, progress=progress)
+                                             targets=active_targets, locales=locales, progress=progress)
             if result.get('status') != 'PASS':
                 raise ValueError('; '.join(result.get('errors', [])) or 'Rendering failed')
             video = None
             if with_video:
-                video = video_engine.produce_preview_from_config(input_root, input_cfg, output_dir=outputs, locales=locales)
+                video = video_engine.produce_preview_from_config(
+                    input_root, input_cfg, output_dir=outputs, locales=locales, targets=active_targets
+                )
             core._live_configuration()
             if cfg.read_bytes() != raw or any(digest(contract.local_asset(root, name, config)) != sha for name, sha in original_hashes.items()):
                 raise ValueError('Inputs changed during production; review the current project and retry')
@@ -170,15 +167,15 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
         if with_video:
             from managed_poster import produce as produce_poster, timestamp_from_time_code
             preview_ids = [item for item in selected if core._read('artifacts', item)['role'] == 'preview']
+            preview_entries = {
+                entry['logical_path']: entry['config']
+                for entry in video_engine.resolve_preview_entries(config, targets=active_targets, locales=locales)
+            }
             has_posters = False
             for p_id in preview_ids:
                 art = core._read('artifacts', p_id)
                 log_path = art.get('logical_path', '')
-                parts = log_path.split('/')
-                target_cfg = dict(config.get('previewVideo', {}))
-                if len(parts) == 3 and parts[1] == 'preview':
-                    locale_key = parts[0]
-                    target_cfg.update(config.get('localizations', {}).get(locale_key, {}).get('previewVideo', {}))
+                target_cfg = preview_entries.get(log_path, dict(config.get('previewVideo', {})))
                 if target_cfg.get('enabled') and target_cfg.get('posterRequired'):
                     ts = timestamp_from_time_code(target_cfg.get('posterFrameTimeCode'), target_cfg.get('fps', 30))
                     poster = produce_poster(core, run['id'], p_id, ts, 'creative-producer')
@@ -209,9 +206,16 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
                               experiment_provenance=experiment_provenance)
             except Exception as diagnostic_error:
                 error.add_note('Could not register export diagnostic: ' + str(diagnostic_error))
-            for path, role, logical in (
-                    (outputs / 'preview/app_preview.mp4', 'preview', 'preview/app_preview.mp4'),
-                    (outputs / 'preview/app_preview.frames.png', 'producer-evidence', 'evidence/preview-frames.png')):
+            partial_media = []
+            if outputs.is_dir():
+                for path in sorted(outputs.rglob('app_preview.mp4')):
+                    rel = path.relative_to(outputs).as_posix()
+                    partial_media.append((path, 'preview', rel))
+                for path in sorted(outputs.rglob('app_preview.frames.png')):
+                    rel_dir = path.relative_to(outputs).parent.as_posix()
+                    logical = 'evidence/preview-frames.png' if rel_dir == 'preview' else f'evidence/{rel_dir}/preview-frames.png'
+                    partial_media.append((path, 'producer-evidence', logical))
+            for path, role, logical in partial_media:
                 try:
                     if path.is_file():
                         core.register(attempt['id'], path, role, partial=True,
@@ -227,26 +231,7 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
         raise
 
 
-def latest(root, config_path=None):
-    """Read the current candidate without writing new validations on every poll."""
-    import hashlib
-    root = Path(root).resolve(); cfg = Path(config_path or root / 'creative.config.json').resolve()
-    core = Lifecycle.from_configuration(root, cfg)
-    from artifact_lifecycle import configuration_identity
-    wanted = configuration_identity(core.config)
-    candidates = []
-    for path in (core.paths.workspace / 'records/candidates').glob('*.json'):
-        candidate = core._read('candidates', path.stem)
-        if core._path('candidate-dispositions', candidate['id']).exists():
-            continue
-        run = core._run(candidate['run_id'])
-        if run['config_sha256'] == wanted:
-            candidates.append(candidate)
-    if not candidates:
-        return {'candidate_id': None, 'validation': None, 'remote_verified': False}
-    candidate = max(candidates, key=lambda item: item['created_at'])
-    validations = [core._read('validations', p.stem)
-                   for p in (core.paths.workspace / 'records/validations').glob('*.json')]
+def _candidate_status_entry(core, candidate, run, validations):
     validation = max((item for item in validations if item['candidate_id'] == candidate['id']),
                      key=lambda item: item['created_at'], default=None)
     if validation:
@@ -254,5 +239,82 @@ def latest(root, config_path=None):
             core._candidate(candidate['id'])
         except ValueError as error:
             validation = {**validation, 'status': 'STALE', 'errors': [str(error)]}
-    return {'candidate_id': candidate['id'], 'run_id': candidate['run_id'],
-            'validation': validation, 'remote_verified': False}
+    run_target = run.get('target', {}) if isinstance(run.get('target'), dict) else {}
+    run_targets = run_target.get('targets')
+    run_locales = run_target.get('locales')
+    project_locales = list(core.config.get('project', {}).get('locales', ['en-US']))
+    partial_locales = isinstance(run_locales, list) and set(run_locales) != set(project_locales)
+    partial_targets = False
+    if isinstance(run_targets, list):
+        plat = run_target.get('platform')
+        full_targets = list(core.config.get('targets', ['iphone_6_9']))
+        if plat and (core.config.get('publishing', {}).get('platforms') or {}):
+            try:
+                _, full_targets, _, _ = contract.resolve_platform_scope(core.config, platform=plat)
+            except ValueError:
+                pass
+        partial_targets = set(run_targets) != set(full_targets)
+    scoped_export = partial_locales or partial_targets
+    entry = {
+        'candidate_id': candidate['id'],
+        'run_id': candidate['run_id'],
+        'platform': run_target.get('platform'),
+        'validation': validation,
+        'remote_verified': False,
+        'scoped_export': scoped_export,
+    }
+    if run_targets is not None or run_locales is not None:
+        entry['scope'] = {k: v for k, v in (('targets', run_targets), ('locales', run_locales)) if v is not None}
+    return entry
+
+
+def latest(root, config_path=None, platform=None):
+    """Read the current candidate without writing new validations on every poll."""
+    root = Path(root).resolve(); cfg = Path(config_path or root / 'creative.config.json').resolve()
+    core = Lifecycle.from_configuration(root, cfg)
+    from artifact_lifecycle import configuration_identity
+    wanted = configuration_identity(core.config)
+    all_candidates = []
+    for path in (core.paths.workspace / 'records/candidates').glob('*.json'):
+        candidate = core._read('candidates', path.stem)
+        if core._path('candidate-dispositions', candidate['id']).exists():
+            continue
+        run = core._run(candidate['run_id'])
+        if run['config_sha256'] == wanted:
+            all_candidates.append((candidate, run))
+    validations = [core._read('validations', p.stem)
+                   for p in (core.paths.workspace / 'records/validations').glob('*.json')]
+    by_platform = {}
+    for candidate, run in all_candidates:
+        plat = str(run.get('target', {}).get('platform') or '').upper()
+        if not plat:
+            continue
+        prev = by_platform.get(plat)
+        if prev is None or candidate['created_at'] > prev[0]['created_at']:
+            by_platform[plat] = (candidate, run)
+    candidates_by_platform = {
+        plat: _candidate_status_entry(core, cand, run, validations)
+        for plat, (cand, run) in sorted(by_platform.items())
+    }
+    if platform is not None:
+        norm_plat = platform.upper()
+        filtered = [item for item in all_candidates if str(item[1].get('target', {}).get('platform') or '').upper() == norm_plat]
+    else:
+        filtered = all_candidates
+    is_multi_platform = len(candidates_by_platform) > 1 or len(core.config.get('publishing', {}).get('platforms', {}) or {}) > 1
+    if not filtered:
+        empty = {'candidate_id': None, 'validation': None, 'remote_verified': False}
+        if is_multi_platform:
+            empty['candidates_by_platform'] = candidates_by_platform
+        return empty
+    candidate, run = max(filtered, key=lambda item: item[0]['created_at'])
+    entry = _candidate_status_entry(core, candidate, run, validations)
+    result = {'candidate_id': entry['candidate_id'], 'run_id': entry['run_id'],
+              'platform': entry.get('platform'),
+              'validation': entry['validation'], 'remote_verified': False,
+              'scoped_export': entry['scoped_export']}
+    if 'scope' in entry:
+        result['scope'] = entry['scope']
+    if is_multi_platform:
+        result['candidates_by_platform'] = candidates_by_platform
+    return result

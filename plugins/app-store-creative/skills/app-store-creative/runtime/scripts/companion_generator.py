@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import export_engine
 import studio_contract
 
 
@@ -111,6 +112,7 @@ body { padding: 1rem; -webkit-font-smoothing: antialiased; }
 .h-96 { height: 24rem; }
 .aspect-\[16\/10\] { aspect-ratio: 16 / 10; }
 .aspect-\[9\/19\.5\] { aspect-ratio: 9 / 19.5; }
+.max-h-\[280px\] { max-height: 280px; }
 .max-h-\[380px\] { max-height: 380px; }
 .max-h-\[500px\] { max-height: 500px; }
 .rounded { border-radius: 0.25rem; }
@@ -242,6 +244,7 @@ def generate_companion(
     output_path: Path | None = None,
     target: str | None = None,
     locale: str | None = None,
+    platform: str | None = None,
 ) -> dict[str, Any]:
     """Generate a zero-server self-contained companion HTML artifact from creative.config.json."""
     repo = Path(repo_root).resolve()
@@ -255,24 +258,37 @@ def generate_companion(
     studio_contract.check_config(config)
 
     targets = config.get("targets", ["iphone_6_9"])
-    chosen_target = target or targets[0]
+    if target:
+        chosen_target = target
+    elif platform:
+        _, scoped_targets, _, _ = studio_contract.resolve_platform_scope(config, platform=platform)
+        chosen_target = scoped_targets[0]
+    else:
+        chosen_target = targets[0]
     default_locale = config.get("project", {}).get("defaultLocale", "en-US")
     chosen_locale = locale or default_locale
 
     project_name = config.get("project", {}).get("name", "App Store Creative")
     app_id = config.get("project", {}).get("id", "app")
 
+    default_layout = (
+        "mac_native_hero" if chosen_target.startswith("mac_")
+        else "app_clip_banner" if chosen_target == "app_clip_header"
+        else "landscape_hero" if chosen_target.endswith("_landscape")
+        else "phone_bottom"
+    )
+
     cards_data = []
-    raw_cards = config.get("cards", [])
+    raw_cards = studio_contract.cards_for_target(config, chosen_target)
     if not raw_cards or not isinstance(raw_cards, list):
-        raise ValueError("Configuration must declare a nonempty 'cards' array")
+        raise ValueError(f"Configuration has no cards targeting {chosen_target}")
     for idx, raw_card in enumerate(raw_cards):
         resolved, localized = studio_contract.resolve_card(config, raw_card, chosen_target, chosen_locale)
         card_id = raw_card["id"]
         role = raw_card.get("role") or (ROLE_SEQUENCE[idx] if idx < len(ROLE_SEQUENCE) else f"Slide {idx + 1}")
         headline = resolved.get("headline", "")
         subheadline = resolved.get("subheadline", "")
-        layout = resolved.get("layout", "mac_native_hero")
+        layout = resolved.get("layout", default_layout)
         offset = resolved.get("deviceOffset", {})
 
         rotate_x = float(offset.get("rotateX", 0))
@@ -310,9 +326,10 @@ def generate_companion(
             "img": img_url,
         })
 
-    is_mac = chosen_target.startswith("mac_")
-    aspect_ratio_class = "aspect-[16/10]" if is_mac else "aspect-[9/19.5]"
-    stage_max_height = "max-h-[260px]" if is_mac else "max-h-[380px]"
+    spec = export_engine.TARGET_SPECS.get(chosen_target, export_engine.TARGET_SPECS["iphone_6_9"])
+    spec_w, spec_h = spec["width"], spec["height"]
+    is_landscape = spec_w > spec_h
+    stage_max_height = "max-h-[280px]" if is_landscape else "max-h-[380px]"
 
     out_file = (output_path if output_path and Path(output_path).is_absolute() else repo / (output_path or ".creative/companion.html")).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -363,8 +380,8 @@ def generate_companion(
 
       <!-- LEFT: Canvas Stage (7 cols) -->
       <div class="lg:col-span-7">
-        <div id="canvas-card" class="relative w-full {aspect_ratio_class} rounded-2xl overflow-hidden shadow-2xl border border-white/20 select-none flex flex-col justify-between p-6 transition-all duration-500"
-             style="background: radial-gradient(circle at 75% 20%, rgba(99, 102, 241, 0.25), transparent 45%), radial-gradient(circle at 20% 80%, rgba(217, 70, 239, 0.25), transparent 50%), linear-gradient(145deg, #0A0E1A 0%, #1E1B4B 50%, #311042 100%);">
+        <div id="canvas-card" class="relative w-full rounded-2xl overflow-hidden shadow-2xl border border-white/20 select-none flex flex-col justify-between p-6 transition-all duration-500"
+             style="aspect-ratio: {spec_w} / {spec_h}; background: radial-gradient(circle at 75% 20%, rgba(99, 102, 241, 0.25), transparent 45%), radial-gradient(circle at 20% 80%, rgba(217, 70, 239, 0.25), transparent 50%), linear-gradient(145deg, #0A0E1A 0%, #1E1B4B 50%, #311042 100%);">
           
           <!-- Liquid Glass Ambient Blurs -->
           <div class="absolute -top-16 -right-16 w-80 h-80 rounded-full bg-indigo-500/15 blur-3xl pointer-events-none"></div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { resolveCard, updateVariant } from './project';
-import type { CreativeConfig } from './types';
+import { cardsForTarget, defaultCardLayout, resolveCard, updateVariant } from './project';
+import { publishingPlatformForTarget, targetPlatform, type CreativeConfig } from './types';
 
 const config: CreativeConfig = {
   project: { id: 'demo', name: 'Demo', bundleId: 'com.example.demo', defaultLocale: 'en-US', locales: ['en-US', 'zh-Hans'] },
@@ -119,6 +119,59 @@ describe('reviewed target and locale assignments', () => {
     const resolved = resolveCard(withVariantCopy, withVariantCopy.cards[0], 'mac_16_10', 'en-US');
     expect(resolved.headline).toBe('Mac Hero Headline');
     expect(resolved.subheadline).toBe('Mac Hero Subheadline');
+  });
+  it('selects appropriate defaultCardLayout for landscape, iPhone Duo, Mac, and App Clip targets', () => {
+    expect(defaultCardLayout('mac_16_10')).toBe('mac_native_hero');
+    expect(defaultCardLayout('app_clip_header')).toBe('app_clip_banner');
+    expect(defaultCardLayout('iphone_6_9_landscape')).toBe('landscape_hero');
+    expect(defaultCardLayout('ipad_13_landscape')).toBe('landscape_hero');
+    expect(defaultCardLayout('iphone_duo_inner_landscape')).toBe('landscape_hero');
+    expect(defaultCardLayout('iphone_duo_outer')).toBe('phone_bottom');
+    expect(defaultCardLayout('iphone_duo_inner')).toBe('phone_bottom');
+  });
+  it('filters cards by optional card.targets scoping', () => {
+    const scoped: CreativeConfig = {
+      ...config,
+      targets: ['iphone_6_9_landscape', 'app_clip_header'],
+      cards: [
+        { id: 'store-1', headline: 'Store 1', targets: ['iphone_6_9_landscape'] },
+        { id: 'clip-1', headline: 'Clip 1', targets: ['app_clip_header'] },
+        { id: 'shared', headline: 'Shared' },
+      ],
+    };
+    expect(cardsForTarget(scoped, 'iphone_6_9_landscape').map(c => c.id)).toEqual(['store-1', 'shared']);
+    expect(cardsForTarget(scoped, 'app_clip_header').map(c => c.id)).toEqual(['clip-1', 'shared']);
+    expect(targetPlatform('iphone_6_9_landscape')).toBe('IOS');
+    expect(targetPlatform('mac_16_10')).toBe('MAC_OS');
+    expect(targetPlatform('google_play_phone')).toBe('ANDROID');
+  });
+  it('supports locale-level previewVideo alongside card copy without colliding with card resolution', () => {
+    const withPreview = structuredClone(config);
+    withPreview.localizations = {
+      'zh-Hans': {
+        previewVideo: { enabled: true, source: 'zh.mov' },
+        hero: { headline: '中文标题' },
+      },
+    };
+    expect(resolveCard(withPreview, withPreview.cards[0], 'iphone_6_9', 'zh-Hans').headline).toBe('中文标题');
+  });
+  it('resolves publishingPlatformForTarget only for configured platforms in multi-platform mode', () => {
+    const multi: CreativeConfig = {
+      ...config,
+      targets: ['iphone_6_9', 'mac_16_10', 'google_play_phone'],
+      publishing: { platforms: { IOS: { version: '1.0' }, MAC_OS: { version: '2.0' } } },
+    };
+    const singleMap: CreativeConfig = {
+      ...config,
+      targets: ['iphone_6_9', 'mac_16_10'],
+      publishing: { platforms: { IOS: { version: '1.0' } } },
+    };
+    expect(publishingPlatformForTarget(multi, 'iphone_6_9')).toBe('IOS');
+    expect(publishingPlatformForTarget(multi, 'mac_16_10')).toBe('MAC_OS');
+    expect(publishingPlatformForTarget(multi, 'google_play_phone')).toBeUndefined();
+    expect(publishingPlatformForTarget(singleMap, 'iphone_6_9')).toBe('IOS');
+    expect(publishingPlatformForTarget(singleMap, 'mac_16_10')).toBeUndefined();
+    expect(publishingPlatformForTarget(config, 'iphone_6_9')).toBeUndefined();
   });
 });
 

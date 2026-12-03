@@ -84,18 +84,92 @@ def publication_assets(manifest, config, package=None, prefix='', target=None):
     for asset in selected:
         metadata = {key: asset[key] for key in ('path', 'artifact_id', 'role', 'sha256')}
         metadata['path'] = prefix + asset['path']
+        if asset['role'] == 'screenshot' and '/app_clip_header/' in f"/{asset['path']}":
+            metadata['surface'] = 'app_clip_header'
         if package is not None:
             with (package / asset['path']).open('rb') as stream:
                 metadata['source_checksum'] = hashlib.file_digest(stream, 'md5').hexdigest()
         if asset['role'] == 'preview':
             time_code = config.get('previewVideo', {}).get('posterFrameTimeCode')
-            for locale, l_cfg in config.get('localizations', {}).items():
-                if isinstance(l_cfg, dict) and f'/{locale}/' in f"/{asset['path']}":
-                    if isinstance(l_cfg.get('previewVideo'), dict) and 'posterFrameTimeCode' in l_cfg['previewVideo']:
-                        time_code = l_cfg['previewVideo']['posterFrameTimeCode']
+            parts = asset['path'].split('/')
+            # Check target-scoped preview path: media/<locale>/<target>/preview/app_preview.mp4
+            if len(parts) >= 5 and parts[0] == 'media' and parts[3] == 'preview':
+                p_locale, p_target = parts[1], parts[2]
+                l_cfg = config.get('localizations', {}).get(p_locale, {})
+                l_pv = l_cfg.get('previewVideo') if isinstance(l_cfg, dict) else None
+                if isinstance(l_pv, dict) and 'posterFrameTimeCode' in l_pv:
+                    time_code = l_pv['posterFrameTimeCode']
+                g_t = config.get('previewVideo', {}).get('targets', {}).get(p_target, {})
+                if isinstance(g_t, dict) and 'posterFrameTimeCode' in g_t:
+                    time_code = g_t['posterFrameTimeCode']
+                if isinstance(l_pv, dict):
+                    l_t = l_pv.get('targets', {}).get(p_target, {})
+                    if isinstance(l_t, dict) and 'posterFrameTimeCode' in l_t:
+                        time_code = l_t['posterFrameTimeCode']
+            else:
+                for locale, l_cfg in config.get('localizations', {}).items():
+                    if isinstance(l_cfg, dict) and f'/{locale}/' in f"/{asset['path']}":
+                        if isinstance(l_cfg.get('previewVideo'), dict) and 'posterFrameTimeCode' in l_cfg['previewVideo']:
+                            time_code = l_cfg['previewVideo']['posterFrameTimeCode']
             metadata['poster_frame_time_code'] = time_code
         assets.append(metadata)
     return assets
+
+
+def asc_delivery_guidance(manifest, config, delivery_target=None, upload_method=None):
+    """Build per-target ASC handoff guidance (Asset Library, iPhone Duo, App Clip)."""
+    from asc_display_types import APP_CLIP_TARGETS, IPHONE_DUO_TARGETS, asc_upload_spec
+    publishing = config.get('publishing', {}) or {}
+    platform = (delivery_target or {}).get('platform') if isinstance(delivery_target, dict) else None
+    plat_cfg = {}
+    if platform and isinstance(publishing.get('platforms'), dict):
+        for k, v in publishing['platforms'].items():
+            if isinstance(k, str) and k.upper() == platform.upper() and isinstance(v, dict):
+                plat_cfg = v
+                break
+    effective_method = upload_method or plat_cfg.get('uploadMethod') or publishing.get('uploadMethod')
+
+    seen = {}
+    for asset in manifest.get('assets', []):
+        role = asset.get('role')
+        if role not in ('screenshot', 'preview'):
+            continue
+        parts = asset.get('path', '').split('/')
+        inferred_targets = []
+        if len(parts) >= 5 and parts[0] == 'media' and parts[3] == 'preview':
+            inferred_targets = [parts[2]]
+        elif (
+            (len(parts) >= 4 and parts[0] == 'media' and parts[2] == 'preview')
+            or (len(parts) == 3 and parts[0] == 'media' and parts[1] == 'preview')
+        ):
+            from asc_display_types import APP_PREVIEW_SPECS, target_platform
+            candidate_targets = (
+                list(delivery_target['targets'])
+                if isinstance(delivery_target, dict) and isinstance(delivery_target.get('targets'), list) and delivery_target['targets']
+                else [
+                    t for t in config.get('targets', [])
+                    if not platform or target_platform(t) == platform.upper()
+                ]
+            )
+            inferred_targets = [t for t in candidate_targets if t in APP_PREVIEW_SPECS]
+        elif len(parts) >= 4 and parts[0] == 'media' and parts[2] != 'preview':
+            inferred_targets = [parts[2]]
+        elif isinstance(delivery_target, dict) and isinstance(delivery_target.get('targets'), list) and len(delivery_target['targets']) == 1:
+            inferred_targets = [delivery_target['targets'][0]]
+        elif len(config.get('targets', [])) == 1:
+            inferred_targets = [config['targets'][0]]
+        for target_name in inferred_targets:
+            key = (target_name, role)
+            if key not in seen:
+                spec = asc_upload_spec(target_name, role, upload_method=effective_method)
+                seen[key] = {'target': target_name, 'role': role, **spec}
+    entries = list(seen.values())
+    if effective_method is None and not any(
+        e['target'] in IPHONE_DUO_TARGETS or e['target'] in APP_CLIP_TARGETS or e['role'] == 'preview'
+        for e in entries
+    ):
+        return None
+    return {'upload_method': effective_method or 'auto', 'targets': entries}
 
 
 def committed_archive(root, package, commit, manifest, archive_path=None):
@@ -242,7 +316,7 @@ class PublicationOperations:
             raise
 
     def plan_publication(self, delivery_id, archive_commit=None, remote_target=None, archive_remote=None,
-                         *, archive_repository=None, archive_path=None, local_delivery=False):
+                         *, archive_repository=None, archive_path=None, local_delivery=False, upload_method=None):
         from record_primitives import canonical, identifier
         from delivery_lifecycle import verify_archive
         with self.transaction():
@@ -311,6 +385,9 @@ class PublicationOperations:
                     'idempotency_key': hashlib.sha256(canonical({'delivery': delivery['manifest_sha256'], 'target': remote_target})).hexdigest()}
             if archive_repository is not None:
                 body['archive_repository'] = archive_repository
+            guidance = asc_delivery_guidance(manifest, config, delivery.get('target'), upload_method=upload_method)
+            if guidance is not None:
+                body['asc_guidance'] = guidance
             result = self._record('publications', body, 'plan')
             if is_local:
                 self._generate_local_delivery(identity, delivery_id, remote_target, manifest, package)

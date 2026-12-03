@@ -60,7 +60,12 @@ def parse_experiments(config_or_path: dict[str, Any] | Path | str) -> dict[str, 
     if not isinstance(raw_experiments, dict):
         raise ValueError(f"'experiments' must be an object/dict, got {type(raw_experiments).__name__}")
 
-    default_platform = config.get("publishing", {}).get("platform")
+    publishing = config.get("publishing", {})
+    default_platform = publishing.get("platform")
+    if not default_platform:
+        plat_map = publishing.get("platforms")
+        if isinstance(plat_map, dict) and len(plat_map) == 1:
+            default_platform = next(iter(plat_map))
 
     valid_platforms = {"IOS", "MAC_OS", "TV_OS", "VISION_OS"}
     parsed: dict[str, ExperimentDefinition] = {}
@@ -309,10 +314,21 @@ def compile_ppo_handoff(
 
     exp = experiments[experiment_id]
     project = base_config.get("project", {})
-    publishing = base_config.get("publishing", {})
-    platform = exp.platform or publishing.get("platform", "MAC_OS")
-    version = publishing.get("version", "1.0")
-    app_id = project.get("appStoreId") or project.get("id")
+    publishing = base_config.get("publishing", {}) or {}
+    platforms_map = {
+        k.upper(): v for k, v in (publishing.get("platforms") or {}).items()
+        if isinstance(k, str) and isinstance(v, dict)
+    }
+    platform = exp.platform or publishing.get("platform")
+    if not platform:
+        if len(platforms_map) == 1:
+            platform = next(iter(platforms_map))
+        else:
+            from studio_contract import release_platform
+            platform = release_platform(base_config)
+    plat_cfg = platforms_map.get(platform.upper(), {})
+    version = plat_cfg.get("version") or publishing.get("version") or "1.0"
+    app_id = plat_cfg.get("appId") or publishing.get("appId") or project.get("appStoreId") or project.get("id")
 
     # Read baseline delivery details
     release_root = StoragePaths.resolve(repo_root, base_config).releases
@@ -359,7 +375,10 @@ def compile_ppo_handoff(
     asc_commands = []
     normalized_platform = platform.upper()
     v2_platforms = {"MAC_OS", "TV_OS", "VISION_OS"}
-    use_v2 = normalized_platform in v2_platforms or (normalized_platform == 'IOS' and str(project.get('appStoreId', '')).isdigit())
+    resolved_store_app_id = plat_cfg.get("appId") or publishing.get("appId") or project.get("appStoreId")
+    use_v2 = normalized_platform in v2_platforms or (
+        normalized_platform == "IOS" and str(resolved_store_app_id or "").isdigit()
+    )
     if use_v2:
         asc_commands.append(
             f"asc product-pages experiments create --v2 --app {shlex.quote(str(app_id))} --platform {normalized_platform} --name {shlex.quote(exp.name)} --traffic-proportion {int(exp.traffic_proportion)}"
@@ -386,9 +405,21 @@ def compile_ppo_handoff(
             directory = Path(treat['delivery_path'] or '<DELIVERY_PATH>') / 'media' / loc
             upload = "asc product-pages experiments treatments localizations screenshot-sets upload --localization-id '<LOCALIZATION_ID>'"
             if normalized_platform == 'IOS':
-                targets = policy['targets'] if policy else [key for key in IOS_SCREENSHOT_TYPES if (directory / key).is_dir()]
+                from asc_display_types import APP_CLIP_TARGETS, asc_upload_spec
+                effective_method = plat_cfg.get('uploadMethod') or publishing.get('uploadMethod')
+                targets = policy['targets'] if policy else [
+                    key for key in IOS_SCREENSHOT_TYPES
+                    if key not in APP_CLIP_TARGETS and (directory / key).is_dir()
+                ]
                 for target in targets:
-                    asc_commands.append(f"{upload} --device-type {IOS_SCREENSHOT_TYPES[target]} --path {shlex.quote(str(directory / target))}")
+                    if target in APP_CLIP_TARGETS:
+                        continue
+                    spec = asc_upload_spec(target, 'screenshot', upload_method=effective_method)
+                    flags = ' '.join(spec.get('asset_library_flags', []))
+                    flag_str = f" {flags}" if flags else ""
+                    asc_commands.append(
+                        f"{upload}{flag_str} --device-type {IOS_SCREENSHOT_TYPES[target]} --path {shlex.quote(str(directory / target))}"
+                    )
             else:
                 asc_commands.append(f"{upload} --path {shlex.quote(str(directory))}")
 
@@ -426,7 +457,7 @@ def compile_ppo_handoff(
         handoff.update(policy=copy.deepcopy(spec['policy']), experiment_sha256=assessment.checksum(spec),
                        recipe_sha256=assessment.recipe_digest(base_config),
                        publisher_steps=["Set and verify the screenshot order in App Store Connect for each measured locale and target before binding the experiment."])
-        handoff['project']['app_id'] = project.get('appStoreId')
+        handoff['project']['app_id'] = plat_cfg.get("appId") or publishing.get("appId") or project.get("appStoreId")
         order = [assessment.component(card['id']) for card in base_config.get('cards', [])]
         for group in [handoff['control'], *treatments_payload]:
             treatment = spec['treatments'].get(group.get('id'), {})
@@ -485,9 +516,25 @@ def ppo_reproduce_plan(
         )
     derived = derive_treatment_config(base_config, experiment_id, variant_id)
     project = base_config.get("project", {})
-    publishing = base_config.get("publishing", {})
+    publishing = base_config.get("publishing", {}) or {}
+    platforms_map = {
+        k.upper(): v for k, v in (publishing.get("platforms") or {}).items()
+        if isinstance(k, str) and isinstance(v, dict)
+    }
+    resolved_platform = exp.platform or publishing.get("platform")
+    if not resolved_platform:
+        from studio_contract import release_platform
+        resolved_platform = release_platform(base_config)
+    plat_cfg = platforms_map.get(resolved_platform.upper(), {})
+    version = plat_cfg.get("version") or publishing.get("version") or "1.0"
     locales = derived.get("project", {}).get("locales", ["en-US"])
-    targets = derived.get("targets", ["iphone_6_9"])
+    all_targets = list(derived.get("targets", ["iphone_6_9"]))
+    from asc_display_types import target_platform
+    if "targets" in plat_cfg:
+        targets = [t for t in plat_cfg["targets"] if t in all_targets]
+    else:
+        matched = [t for t in all_targets if target_platform(t) == resolved_platform.upper()]
+        targets = matched or all_targets
     if measured_scope:
         locales, targets = measured_scope['locales'], measured_scope['targets']
     plan = {
@@ -502,8 +549,8 @@ def ppo_reproduce_plan(
         },
         "project": {
             "id": project.get("id"),
-            "platform": exp.platform or publishing.get("platform", "MAC_OS"),
-            "version": publishing.get("version", "1.0"),
+            "platform": resolved_platform,
+            "version": version,
         },
         "scope": {
             "locales": locales,

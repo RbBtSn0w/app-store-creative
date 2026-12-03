@@ -141,3 +141,14 @@ When the user wants an App Store page for a specific audience, tutorial, search 
 When asked to pitch an app launch, update, or new content for editorial featuring, use the [nomination workflow](references/featuring-nominations.md). Start with a reviewable local brief. Show the exact Apple fields, missing information, and supporting material before handing a specific save or submit request to Publisher.
 
 For a timed iOS experience use the [In-App Events workflow](references/in-app-events.md) to plan the candidate, validate its assets and destinations, hand off the reviewed package, then assess product participation.
+
+## Multi-Platform, Landscape iOS/iPad, iPhone Duo, & App Clip Support (Issue #76)
+
+- **Multi-platform single config (`publishing.platforms`)**: Declare `publishing.platforms.IOS` and `publishing.platforms.MAC_OS` (each with `version`, `versionId`, `uploadMethod`, and optional `targets` subset) in one `creative.config.json`. Scope runs and companions with `--platform IOS` or `--platform MAC_OS`:
+  ```sh
+  python3 <runtime-root>/scripts/app_store_creative.py export --repo <repo> --platform IOS --with-video
+  python3 <runtime-root>/scripts/app_store_creative.py export --repo <repo> --platform MAC_OS --with-video
+  ```
+- **Landscape iPhone/iPad & App Clip targets**: Supported targets include `iphone_6_9_landscape` (2868x1320 @ 3x), `iphone_6_7_landscape` (2796x1290 @ 3x), `iphone_6_5_landscape` (2688x1242 @ 3x), `iphone_5_5_landscape` (2208x1242 @ 3x), `ipad_13_landscape` (2752x2064 @ 4x), `ipad_12_9_landscape` (2732x2048 @ 4x), and `app_clip_header` (1800x1200, 3:2, RGB without alpha) with `landscape_hero`, `landscape_left`, `landscape_right`, and `app_clip_banner` layouts.
+- **iPhone Duo (mandatory from April 2027 for iOS 27.1+ SDK builds)**: All 4 official `APP_IPHONE_DUO` sizes are supported at exact 3.0x scaling: `iphone_duo_outer` (1398x2034), `iphone_duo_outer_landscape` (2034x1398), `iphone_duo_inner` (2007x2853), and `iphone_duo_inner_landscape` (2853x2007). Outer and inner targets share the `IPHONE_DUO` slot (max 10 screenshots per locale).
+- **Per-target App Preview matrix**: Configure `previewVideo.targets.<target>` (or `localizations.<locale>.previewVideo.targets.<target>`) to emit `{locale}/{target}/preview/app_preview.mp4` using official Apple preview dimensions per device family.

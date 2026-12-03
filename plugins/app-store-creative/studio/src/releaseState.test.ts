@@ -23,6 +23,7 @@ describe('release state truthfulness', () => {
   });
   it('distinguishes candidate policy checks from rendering evidence verification', () => {
     expect(releaseState({ ...base, policyChecked: true })).toBe('Candidate checks passed');
+    expect(releaseState({ ...base, scopedChecked: true })).toBe('Selected set checked');
   });
 
 });

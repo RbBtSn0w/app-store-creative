@@ -113,9 +113,9 @@ def recipe_digest(config):
 
 
 def composition_digest(config, policy):
-    from studio_contract import resolve_card
+    from studio_contract import cards_for_target, resolve_card
     # Compare effective localized compositions even for archives produced for a subset of devices.
-    cells = {locale: {target: [resolve_card(config, card, target, locale)[0] for card in config['cards']]
+    cells = {locale: {target: [resolve_card(config, card, target, locale)[0] for card in cards_for_target(config, target)]
                       for target in policy['targets']} for locale in policy['locales']}
     return checksum({'theme': config.get('theme', {}), 'cells': cells, 'studio': config.get('studio', {}),
                      'connectedTrack': config.get('connectedTrack', False)})
@@ -149,10 +149,12 @@ def deployed_assets(root, config, handoff, group):
     archived = {row['path'].removeprefix('recipe/inputs/'): row['sha256'] for row in manifest['recipe_inputs']}
     if any(archived.get(name) != sha for name, sha in planned.items()):
         raise ValueError('Sealed inputs differ from the planned screenshot inputs')
+    from studio_contract import cards_for_target
     for locale in policy['locales']:
         for target in policy['targets']:
             prefix = f'{component(locale)}/{component(target)}/'
-            expected = [prefix + component(card) + '.png' for card in order]
+            target_order = [card['id'] for card in cards_for_target(reviewed, target)]
+            expected = [prefix + component(card) + '.png' for card in target_order]
             scoped = {path.removeprefix('media/') for path in declared if path.startswith('media/' + prefix)}
             if scoped != set(expected):
                 raise ValueError(f'Screenshot set differs from measured scope: {prefix}')
@@ -337,6 +339,34 @@ def reproduction_project(root, config, result, derived, execute):
     for localization in recipe.get('localizations', {}).values():
         localization.pop('previewVideo', None)
     recipe['targets'] = scope['targets']
+    scope_targets = list(scope['targets'])
+    pruned_cards = []
+    for card in recipe.get('cards', []):
+        if 'targets' in card:
+            matched_targets = [t for t in card['targets'] if t in scope_targets]
+            if not matched_targets:
+                continue
+            card = {**card, 'targets': matched_targets}
+        pruned_cards.append(card)
+    recipe['cards'] = pruned_cards
+    publishing = recipe.get('publishing')
+    if isinstance(publishing, dict) and isinstance(publishing.get('platforms'), dict):
+        plat_key = str(project.get('platform') or '').upper()
+        pruned_platforms = {}
+        for k, entry in publishing['platforms'].items():
+            if isinstance(k, str) and k.upper() == plat_key and isinstance(entry, dict):
+                updated_entry = dict(entry)
+                if 'targets' in updated_entry and isinstance(updated_entry['targets'], list):
+                    scoped = [t for t in updated_entry['targets'] if t in scope['targets']]
+                    if scoped:
+                        updated_entry['targets'] = scoped
+                    else:
+                        updated_entry.pop('targets', None)
+                pruned_platforms[k] = updated_entry
+        if pruned_platforms:
+            publishing['platforms'] = pruned_platforms
+        else:
+            publishing.pop('platforms', None)
     recipe['project']['locales'] = scope['locales']
     if recipe['project'].get('defaultLocale', 'en-US') not in scope['locales']:
         recipe['project']['defaultLocale'] = scope['locales'][0]

@@ -42,6 +42,7 @@ When modifying Studio components (`plugins/app-store-creative/studio/`):
   ```
 - **No Unused Locals**: `tsconfig.json` enforces `"noUnusedLocals": true`. Vitest alone will not catch unused destructuring variables; `npx tsc --noEmit` is required to guarantee clean CI builds.
 - **Synchronized Dist Bundle**: The built assets in `plugins/app-store-creative/skills/app-store-creative/runtime/studio/dist/` are tracked in version control and must remain in sync with the source code.
+- **Post-Commit Dist & Plugin Check**: `python3 .github/check_studio_dist.py` compares the working-tree Studio dist against `Git HEAD`. Return to the repository root first, then run `python3 .github/check_studio_dist.py && python3 .github/validate_plugin.py` after committing (before pushing).
 
 ---
 
@@ -86,3 +87,22 @@ When modifying Studio components (`plugins/app-store-creative/studio/`):
 
 ### Headless Chromium High-DPI Rendering
 - Chromium headless exports must launch with `--force-device-scale-factor` matching the target device scale factor to ensure 3D CSS hardware compositor layers (`cc::PictureLayerImpl`) rasterize at native Retina resolution without downsampling artifacts.
+
+---
+
+## 6. Multi-Platform Governance, Media Safety & Studio Framing Invariants
+
+### Multi-Platform & Partial-Locale Boundaries
+- Multi-platform configs (`publishing.platforms`) must reject ambiguous cross-platform `--target` calls when `--platform` is omitted.
+- Studio server endpoints (`GET /api/status` and `POST /api/export`) must propagate the active `platform` parameter and preserve platform identity across multi-platform exports.
+- Partial-locale runs may pass scoped local validation via `run_target["locales"]`, but `delivery_lifecycle.seal()` must unconditionally reject sealing partial-locale candidates.
+
+### Media Path Confinement & Portable Archive Parity
+- Every media path field (e.g., `source`, `audioSource`, `audio_source`) must be resolved strictly inside the repository root — reject absolute paths, `..` traversal, and symlinks — and be tracked identically in both `delivery_lifecycle.portable_recipe()` and `verify_archive()`.
+
+### DeviceFrame Authenticity
+- Framed device captures in `DeviceFrame.tsx` must render a two-layer bezel (outer chassis + opaque black inner display bezel) using `object-contain`, with zero synthetic status-bar, Dynamic Island, notch, or home-indicator overlays stacked over real captures.
+- Non-device surfaces such as `app_clip_header` must render at their exact physical aspect ratio (`3:2`, zero crop) without phone bezels, and every registered target family (including `watch_ultra`) must map to an explicit chassis rather than falling through to a phone bezel.
+
+### Local Plugin Verification Sync
+- When validating uncommitted plugin changes locally against a consuming repository, sync `plugins/app-store-creative/skills/` into the installed plugin cache directories (`~/.agents/plugins/...` and `~/.gemini/config/plugins/...`) before running end-to-end checks.

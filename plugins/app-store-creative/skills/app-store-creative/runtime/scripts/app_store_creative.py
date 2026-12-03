@@ -61,6 +61,7 @@ def run(args):
             output_path=out,
             target=getattr(args, "target", None),
             locale=getattr(args, "locale", None),
+            platform=getattr(args, "platform", None),
         )
 
     if args.command == "apply-critique":
@@ -80,7 +81,7 @@ def run(args):
         cfg = project_path(getattr(args, 'config', None))
         return production_lifecycle.produce(root, cfg, targets=getattr(args, 'targets', None),
             locales=getattr(args, 'locales', None), with_video=getattr(args, 'with_video', False),
-            require_declared_video=True)
+            require_declared_video=True, platform=getattr(args, 'platform', None))
 
     if args.command == "ppo":
         cfg = project_path(getattr(args, "config", None))
@@ -157,6 +158,8 @@ def run(args):
                     "cards_count": len(derived.get("cards", [])),
                     "storage": derived.get("storage", {}),
                 }
+            from studio_contract import release_platform
+            readiness_platform = exp.platform or release_platform(base_config)
             return {
                 **({"preflight": ppo_assessment.preflight(base_config, base_config["experiments"][exp_id])}
                    if "policy" in base_config["experiments"][exp_id] else {}),
@@ -165,9 +168,9 @@ def run(args):
                     "name": exp.name,
                     "traffic_proportion": exp.traffic_proportion,
                     "hypothesis": exp.hypothesis,
-                    "platform": exp.platform,
+                    "platform": readiness_platform,
                 },
-                "platform_readiness": ppo_experiment.validate_platform_readiness(exp.platform or "MAC_OS"),
+                "platform_readiness": ppo_experiment.validate_platform_readiness(readiness_platform),
                 "treatments": treatment_plans,
             }
 
@@ -239,7 +242,15 @@ def run(args):
                                                      dir=root, encoding="utf-8", delete=False) as config_file:
                         json.dump(derived, config_file, indent=2, ensure_ascii=False)
                         cfg_path = Path(config_file.name)
-                production_options = dict(measured_scope, expected_screenshots=expected_assets) if measured_scope else {}
+                if measured_scope:
+                    production_options = dict(measured_scope, expected_screenshots=expected_assets)
+                else:
+                    production_options = {
+                        "targets": list(plan["scope"]["targets"]),
+                        "locales": list(plan["scope"]["locales"]),
+                    }
+                    if plan["project"].get("platform"):
+                        production_options["platform"] = plan["project"]["platform"]
                 result = managed_produce(production_root, cfg_path, experiment_provenance=plan['provenance'], **production_options)
                 result["config_path"] = str(cfg_path)
                 result["provenance"] = plan["provenance"]
@@ -383,6 +394,7 @@ def build_parser():
     comp = cmd("companion")
     comp.add_argument("--config", type=Path, help="Path to creative.config.json")
     comp.add_argument("--output", type=Path, help="Output path for companion HTML (default .creative/companion.html)")
+    comp.add_argument("--platform", type=str, help="Target App Store platform (e.g. IOS, MAC_OS)")
     comp.add_argument("--target", type=str, help="Specific target to preview (e.g. mac_16_10)")
     comp.add_argument("--locale", type=str, help="Specific locale to preview (e.g. en-US)")
 
@@ -394,6 +406,7 @@ def build_parser():
     exp = cmd("export")
     exp.add_argument("--config", type=Path, help="Path to creative.config.json")
     exp.add_argument("--output-dir", type=Path, help="Unsupported for managed export; configure storage.workspaceRoot in creative.config.json instead")
+    exp.add_argument("--platform", type=str, help="Target App Store platform (e.g. IOS, MAC_OS)")
     exp.add_argument("--target", action="append", dest="targets", help="Specific target to export (repeatable)")
     exp.add_argument("--locale", action="append", dest="locales", help="Specific locale to export (repeatable)")
     exp.add_argument("--with-video", action="store_true", help="Also synthesize App Preview video")
@@ -459,10 +472,12 @@ def build_parser():
     bgm_sub = bgm.add_subparsers(dest="bgm_action", required=True)
 
     bgm_scan = bgm_sub.add_parser("scan", help="Scan installed Apple Loops and output a catalog")
+    bgm_scan.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     bgm_scan.add_argument("--output", type=Path, help="Output path for catalog JSON (default: stdout)")
     bgm_scan.add_argument("--library", type=Path, default=Path("/Library/Audio/Apple Loops"), help="Apple Loops library root")
 
     bgm_recommend = bgm_sub.add_parser("recommend", help="Score catalog entries against product context")
+    bgm_recommend.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     bgm_recommend.add_argument("--catalog", type=Path, required=True, help="Path to catalog JSON from bgm scan")
     bgm_recommend.add_argument("--context", type=Path, help="Path to product-context JSON (or inline with --context-json)")
     bgm_recommend.add_argument("--context-json", type=str, help="Inline product-context JSON string")
@@ -470,6 +485,7 @@ def build_parser():
     bgm_recommend.add_argument("--output", type=Path, help="Output path for recommendations JSON (default: stdout)")
 
     bgm_compose = bgm_sub.add_parser("compose", help="Render background music onto a preview video")
+    bgm_compose.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     bgm_compose.add_argument("--loop", type=Path, required=True, help="Path to the chosen CAF loop")
     bgm_compose.add_argument("--video", type=Path, required=True, help="Path to the preview video")
     bgm_compose.add_argument("--output", type=Path, required=True, help="Output path for the composed MP4")

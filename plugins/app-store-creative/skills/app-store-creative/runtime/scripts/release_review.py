@@ -15,12 +15,14 @@ class Placement:
     issues: list
 
 
-def placements(config, source_hash):
+def placements(config, source_hash, targets=None):
+    from studio_contract import cards_for_target
     project = config['project']
     result = {}
     for language in project.get('locales', ['en-US']):
-        for target in config.get('targets', ['iphone_6_9']):
-            for position, card in enumerate(config['cards'], 1):
+        for target in (targets if targets is not None else config.get('targets', ['iphone_6_9'])):
+            scoped_cards = cards_for_target(config, target)
+            for position, card in enumerate(scoped_cards, 1):
                 data, localized = resolve_card(config, card, target, language)
                 issues = []
                 design = {key: value for key, value in data.items()
@@ -28,7 +30,7 @@ def placements(config, source_hash):
                 design['theme'] = config.get('theme', {})
                 design['connectedTrack'] = config.get('connectedTrack', False)
                 if design['connectedTrack']:
-                    design['trackLength'] = len(config['cards'])
+                    design['trackLength'] = len(scoped_cards)
                 sources = {}
                 uses_capture = data.get('layout') != 'pure_text'
                 if uses_capture:
@@ -53,20 +55,42 @@ def placements(config, source_hash):
     return result
 
 
-def screenshot_plan(core, baseline_id):
+def screenshot_plan(core, baseline_id, platform=None):
     import json
     delivery = core._read('deliveries', baseline_id)
     config = check_config(core.config)
-    from studio_contract import release_platform
-    platform = release_platform(config)
+    from asc_display_types import target_platform
+    from studio_contract import release_platform, resolve_platform_scope
+    resolved_platform = (platform or delivery['target']['platform']).upper()
+    if delivery['target']['platform'].upper() != resolved_platform:
+        raise ValueError('Choose a baseline from the same project and platform')
+    platforms_map = config.get('publishing', {}).get('platforms') or {}
+    if platforms_map:
+        scoped_platform, current_targets, _, _ = resolve_platform_scope(config, platform=resolved_platform)
+    elif 'targets' in config:
+        scoped_platform = resolved_platform
+        matched = [t for t in config['targets'] if target_platform(t) == resolved_platform]
+        if not matched and config['targets']:
+            raise ValueError('Choose a baseline from the same project and platform')
+        current_targets = matched
+    else:
+        scoped_platform = release_platform(config)
+        current_targets = None
     if (delivery['project_id'] != config['project']['id']
-            or delivery['target']['platform'].upper() != platform.upper()):
+            or delivery['target']['platform'].upper() != scoped_platform.upper()):
         raise ValueError('Choose a baseline from the same project and platform')
     package = core.delivery_path(delivery)
     previous = json.loads((package / 'evidence/reviewed-config.json').read_text())
     manifest = json.loads((package / 'manifest.json').read_text())
     hashes = {entry['path'].removeprefix('recipe/inputs/'): entry['sha256'] for entry in manifest['recipe_inputs']}
-    before = placements(previous, lambda name: hashes.get(str(PurePosixPath(name.lstrip('/')))))
+    baseline_targets = delivery['target'].get('targets')
+    if baseline_targets is None:
+        if platforms_map or (previous.get('publishing', {}) or {}).get('platforms'):
+            _, baseline_targets, _, _ = resolve_platform_scope(previous, platform=resolved_platform)
+        elif 'targets' in previous:
+            matched_prev = [t for t in previous['targets'] if target_platform(t) == resolved_platform]
+            baseline_targets = matched_prev or list(previous['targets'])
+    before = placements(previous, lambda name: hashes.get(str(PurePosixPath(name.lstrip('/')))), targets=baseline_targets)
     cache = {}
 
     def current_hash(name):
@@ -74,7 +98,7 @@ def screenshot_plan(core, baseline_id):
             cache[name] = digest(local_asset(core.paths.project, name, config))
         return cache[name]
 
-    after = placements(config, current_hash)
+    after = placements(config, current_hash, targets=current_targets)
     rows = []
     for path in sorted(before.keys() | after.keys()):
         old, new = before.get(path), after.get(path)

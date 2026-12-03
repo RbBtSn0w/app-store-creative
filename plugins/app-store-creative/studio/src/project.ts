@@ -1,11 +1,25 @@
 import type { BackgroundConfig, CardConfig, CardOffset, CreativeConfig, LocalizedCard, TargetDevice } from './types';
 
 export function defaultCardLayout(target: TargetDevice): NonNullable<CardConfig['layout']> {
-  return target.startsWith('mac_') ? 'mac_native_hero' : 'phone_bottom';
+  if (target.startsWith('mac_')) return 'mac_native_hero';
+  if (target === 'app_clip_header') return 'app_clip_banner';
+  if (target === 'google_play_feature_graphic') return 'feature_graphic_banner';
+  if (target.endsWith('_landscape')) return 'landscape_hero';
+  return 'phone_bottom';
+}
+
+export function cardsForTarget(config: CreativeConfig, target: TargetDevice): CardConfig[] {
+  return config.cards.filter(card => !card.targets?.length || card.targets.includes(target));
+}
+
+function localeCardEntry(config: CreativeConfig, cardId: string, locale: string): LocalizedCard {
+  if (cardId === 'previewVideo') return {};
+  const entry = config.localizations?.[locale]?.[cardId];
+  return (entry && !('enabled' in entry || 'source' in entry || 'targets' in entry) ? entry : {}) as LocalizedCard;
 }
 
 export function localizedFields(config: CreativeConfig, card: CardConfig, target: TargetDevice, locale: string): LocalizedCard {
-  return { ...config.localizations?.[locale]?.[card.id], ...card.variants?.[target]?.localizations?.[locale] };
+  return { ...localeCardEntry(config, card.id, locale), ...card.variants?.[target]?.localizations?.[locale] };
 }
 
 export function resolveCard(config: CreativeConfig, card: CardConfig, target: TargetDevice, locale: string): CardConfig {
