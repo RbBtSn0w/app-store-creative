@@ -16,17 +16,18 @@ This document outlines the architectural rules, CI invariants, testing standards
       ...
   ```
 - **Exception Assertions**: Use `self.assertRaises(...)` or `self.assertRaisesRegex(...)` for exception assertions.
-- **macOS-Only CI**: The plugin only runs on macOS, so CI test and validation jobs run on `macos-15` runners (ffmpeg via Homebrew). Do not move them back to Linux or rely on Linux-only behavior.
-- **Authoritative CI Test Command**: In CI, unit tests are sharded across parallel matrix runners via:
+- **Tiered CI Topology**:
+  - **Tier 1 (`--tier fast`)**: Pure-Python contract, schema, adapter, and lifecycle unit tests (no `ffmpeg`, `swiftc`, `LocalServerContext`, or Darwin-specific syscalls). Runs on `ubuntu-24.04` in CI and is the recommended fast local feedback loop (`python3 .github/run_sharded_tests.py --tier fast`).
+  - **Tier 2 (`--tier integration`)**: macOS storage, relocation, HTTP server, Git, and `SIGKILL` recovery tests across 2 LPT-balanced `macos-15` shards without installing `ffmpeg`.
+  - **Tier 3 (`--tier media`)**: `ffmpeg`/`ffprobe`/`swiftc`/native audio & App Preview capture tests on `macos-15` (plus `validate-crossfs` for real APFS volume relocation on `macos-15`). Do not move Darwin/media jobs to Linux.
+- **Authoritative CI Test Command**: In CI, the 3 tiers run across parallel runners using LPT-weighted file balancing:
   ```bash
-  python3 .github/run_sharded_tests.py --shard ${{ matrix.shard }} --total 4 --report test-reports/shard-${{ matrix.shard }}.json
+  python3 .github/run_sharded_tests.py --tier fast --shard 1 --total 1 --report-shard 1 --report test-reports/shard-1.json
+  python3 .github/run_sharded_tests.py --tier integration --shard ${{ matrix.shard }} --total 2 --report-shard <N> --report test-reports/shard-<N>.json
+  python3 .github/run_sharded_tests.py --tier media --shard 1 --total 1 --report-shard 4 --report test-reports/shard-4.json
   ```
-  Each shard runs with buffered test output, a 300s per-test hang watchdog (`--test-timeout`), and `::error` annotations for failures. The `Test report` job merges the JSON shard reports through `.github/ci_test_report.py` into a single run summary; keep that summary verdict-first and readable top-down.
-  Local test verification can execute the full suite using:
-  ```bash
-  python3 -m unittest discover -s tests -p 'test_*.py'
-  ```
-  or run an individual shard via `python3 .github/run_sharded_tests.py --shard 1 --total 4`.
+  Each job runs with buffered test output, a 300s per-test hang watchdog (`--test-timeout`), and `::error` annotations for failures. The `Test report` job merges the JSON shard reports through `.github/ci_test_report.py` into a single run summary; keep that summary verdict-first and readable top-down.
+  Local test verification can execute the fast tier in seconds (`python3 .github/run_sharded_tests.py --tier fast`) or run the full suite across all tiers (`python3 -m unittest discover -s tests -p 'test_*.py'`, or `--tier integration` / `--tier media`).
 
 ---
 
