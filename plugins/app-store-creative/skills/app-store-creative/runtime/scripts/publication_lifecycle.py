@@ -331,36 +331,51 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
 
 class PublicationOperations:
     def list_publications(self, limit=20, cursor=None):
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('Record list limit must be an integer between 1 and 100')
+        from record_primitives import safe_id
+
+        by_id = {}
         workspace_pub_dir = self.paths.workspace / 'records' / 'publications'
-        if workspace_pub_dir.is_dir() and list(workspace_pub_dir.glob('*/plan.json')):
-            selected, next_cursor = self._record_page('publications', limit, cursor, 'plan')
-            rows = [{key: record[key] for key in ('id', 'created_at', 'delivery_id', 'target', 'archive_commit')}
-                    for record in selected]
-            seen_ids = {r['id'] for r in rows}
-            source_mode = 'workspace'
-        else:
-            rows = []
-            seen_ids = set()
-            next_cursor = None
-            source_mode = 'portable-publication'
+        if workspace_pub_dir.is_dir():
+            for plan_file in sorted(workspace_pub_dir.glob('*/plan.json')):
+                record = self._read('publications', plan_file.parent.name, 'plan')
+                by_id[record['id']] = {
+                    key: record[key]
+                    for key in ('id', 'created_at', 'delivery_id', 'target', 'archive_commit')
+                }
+        has_workspace = bool(by_id)
         if self.paths.publications.is_dir():
             for plan_file in sorted(self.paths.publications.glob('*/plan.json')):
                 try:
                     data = json.loads(plan_file.read_text())
                     pid = data.get('id')
-                    if pid and pid not in seen_ids:
-                        rows.append({
+                    if pid and pid not in by_id:
+                        by_id[pid] = {
                             'id': pid,
                             'created_at': data.get('created_at'),
                             'delivery_id': data.get('delivery_id'),
                             'target': data.get('target'),
                             'archive_commit': data.get('archive_commit'),
                             'source': 'portable-publication',
-                        })
-                        seen_ids.add(pid)
+                        }
                 except (ValueError, OSError):
                     continue
-        return {'publications': rows, 'next_cursor': next_cursor, 'source': source_mode}
+        rows = list(by_id.values())
+        rows.sort(key=lambda row: (row.get('created_at') or '', row['id']), reverse=True)
+        if cursor is not None:
+            cursor = safe_id(cursor)
+            positions = [index for index, row in enumerate(rows) if row['id'] == cursor]
+            if not positions:
+                raise ValueError('Record list cursor is not a known identity')
+            rows = rows[positions[0] + 1:]
+        selected = rows[:limit]
+        next_cursor = selected[-1]['id'] if len(rows) > limit else None
+        return {
+            'publications': selected,
+            'next_cursor': next_cursor,
+            'source': 'workspace' if has_workspace else 'portable-publication',
+        }
 
     def _require_retrieval_proof(self, plan):
         proof = plan.get('retrieval_proof')

@@ -306,6 +306,8 @@ def compile_ppo_handoff(
     baseline_delivery_id: str,
     treatment_deliveries: dict[str, str],
     output_path: Path | None = None,
+    *,
+    consolidated_layout: bool = False,
 ) -> dict[str, Any]:
     """Compile an authoritative ppo-handoff.json specification ready for ASC execution."""
     experiments = parse_experiments(base_config)
@@ -331,7 +333,7 @@ def compile_ppo_handoff(
     app_id = plat_cfg.get("appId") or publishing.get("appId") or project.get("appStoreId") or project.get("id")
 
     # Read baseline delivery details
-    release_root = StoragePaths.resolve(repo_root, base_config).releases
+    release_root = StoragePaths.resolve(repo_root, base_config, consolidated_layout=consolidated_layout).releases
     project_slug = project.get("id", "app")
     policy = base_config['experiments'][experiment_id].get('policy')
     if policy:

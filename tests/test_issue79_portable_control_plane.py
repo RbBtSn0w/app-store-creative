@@ -345,3 +345,136 @@ class Issue79PortableControlPlaneTests(unittest.TestCase):
                     os.environ.pop("CREATIVE_STATE_DIR", None)
                 else:
                     os.environ["CREATIVE_STATE_DIR"] = old_env
+
+    def test_studio_default_discovery_merged_publication_pagination_and_consolidated_ppo_handoff(self):
+        from unittest import mock
+        import studio_server
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            state_dir = base / "state-root"
+            repo = base / "repo"
+            (repo / ".creative").mkdir(parents=True)
+            create_mock_png(repo / "captures/mac.png", 1320, 2868)
+            cfg = {
+                "project": {
+                    "id": "demo",
+                    "name": "Demo",
+                    "bundleId": "com.example.demo",
+                    "appStoreId": "111",
+                    "defaultLocale": "en-US",
+                    "locales": ["en-US"],
+                },
+                "targets": ["iphone_6_9"],
+                "publishing": {"platform": "IOS", "version": "1.0.0", "appId": "111"},
+                "theme": {"background": {"type": "solid", "colors": ["#0F172A"]}},
+                "archivePolicy": {"schema_version": 1, "mediaMode": "local"},
+                "artifactPolicy": {"schema_version": 1, "mediaBudgetBytes": 1073741824},
+                "cards": [{"id": "01-hero", "headline": "Hero", "screenshot": "captures/mac.png"}],
+                "experiments": {
+                    "exp-1": {
+                        "name": "Contrast test",
+                        "trafficProportion": 50,
+                        "hypothesis": "Bold contrast improves conversion",
+                        "platform": "IOS",
+                        "policy": {"testedChange": "background", "locales": ["en-US"], "targets": ["iphone_6_9"]},
+                        "treatments": {
+                            "warm": {"name": "Warm", "theme": {"background": {"type": "solid", "colors": ["#1E293B"]}}}
+                        },
+                    }
+                },
+            }
+            cfg_path = repo / ".creative/config.json"
+            cfg_path.write_text(json.dumps(cfg))
+
+            # 1) Default Studio startup discovers .creative/config.json without explicit config_path
+            captured = {}
+            def fake_httpd(address, handler):
+                captured["handler"] = handler
+                srv = mock.MagicMock()
+                srv.serve_forever.side_effect = KeyboardInterrupt
+                return srv
+
+            with mock.patch.object(studio_server, "ThreadingHTTPServer", side_effect=fake_httpd):
+                studio_server.run_studio_server(port=0, repo_root=repo, config_path=None)
+            self.assertEqual(captured["handler"].config_path, cfg_path)
+
+            old_env = os.environ.get("CREATIVE_STATE_DIR")
+            os.environ["CREATIVE_STATE_DIR"] = str(state_dir)
+            try:
+                core = lifecycle.Lifecycle.from_configuration(repo)
+                run = core.start_run({"platform": "IOS", "version": "1.0.0"})
+                attempt = core.start_attempt(run["id"], "render", "test")
+                work = core.work_path(attempt["id"])
+                (work / "inputs/captures").mkdir(parents=True)
+                (work / "inputs/captures/mac.png").write_bytes((repo / "captures/mac.png").read_bytes())
+                cap_in = core.register(attempt["id"], work / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+                create_mock_png(work / "out.png", 1320, 2868)
+                shot = core.register(attempt["id"], work / "out.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/iphone_6_9/01-hero.png")
+                core.finish_attempt(attempt["id"], "succeeded")
+                cand = core.select(run["id"], [shot["id"]])
+                val = core.validate_candidate(cand["id"])
+                self.assertEqual(val["status"], "PASS", val["errors"])
+                d_app = core.approve_design(cand["id"], val["id"], "owner", "msg:design")
+                delivery = core.seal(cand["id"], val["id"], d_app["id"])
+
+                # 2) Merged & deduplicated pagination across workspace + portable publications
+                target = {"app_id": "111", "bundle_id": "com.example.demo", "version_id": "v1", "platform": "IOS"}
+                pub_ids = []
+                for idx in range(3):
+                    plan = core.plan_publication(delivery["id"], remote_target=target, local_delivery=True)
+                    core.export_publication(plan["id"], write=True)
+                    pub_ids.append(plan["id"])
+
+                seen_ws = []
+                cursor = None
+                while True:
+                    page = core.list_publications(limit=1, cursor=cursor)
+                    self.assertLessEqual(len(page["publications"]), 1)
+                    seen_ws.extend([row["id"] for row in page["publications"]])
+                    cursor = page["next_cursor"]
+                    if cursor is None:
+                        break
+                self.assertEqual(len(seen_ws), 3)
+                self.assertEqual(set(seen_ws), set(pub_ids))
+
+                # Portable-only clean-clone pagination (empty CREATIVE_STATE_DIR)
+                os.environ["CREATIVE_STATE_DIR"] = str(base / "clean-state-pagination")
+                clean_core = lifecycle.Lifecycle.from_configuration(repo)
+                seen_portable = []
+                cursor = None
+                while True:
+                    page = clean_core.list_publications(limit=1, cursor=cursor)
+                    self.assertEqual(page["source"], "portable-publication")
+                    self.assertLessEqual(len(page["publications"]), 1)
+                    seen_portable.extend([row["id"] for row in page["publications"]])
+                    cursor = page["next_cursor"]
+                    if cursor is None:
+                        break
+                self.assertEqual(len(seen_portable), 3)
+                self.assertEqual(set(seen_portable), set(pub_ids))
+
+                # 3) PPO handoff & deployed_assets preserve consolidated .creative/releases path
+                os.environ["CREATIVE_STATE_DIR"] = str(state_dir)
+                handoff_path = repo / "handoff.json"
+                handoff_res = subprocess.run(
+                    [sys.executable, str(CLI), "ppo", "handoff", "--repo", str(repo),
+                     "--experiment", "exp-1",
+                     "--baseline-delivery", delivery["id"],
+                     "--treatment-delivery", f"warm:{delivery['id']}",
+                     "--output", str(handoff_path)],
+                    capture_output=True, text=True, env={**os.environ, "CREATIVE_STATE_DIR": str(state_dir)},
+                )
+                self.assertEqual(handoff_res.returncode, 0, handoff_res.stderr)
+                handoff = json.loads(handoff_path.read_text())
+                self.assertTrue(handoff["control"]["delivery_exists"], handoff["control"])
+                self.assertTrue(handoff["treatments"][0]["delivery_exists"], handoff["treatments"])
+                self.assertIn(".creative/releases", handoff["control"]["delivery_path"])
+
+                import ppo_assessment
+                assets = ppo_assessment.deployed_assets(repo, cfg, handoff, handoff["control"], consolidated_layout=True)
+                self.assertIn("en-US/iphone_6_9/01-hero.png", assets)
+            finally:
+                if old_env is None:
+                    os.environ.pop("CREATIVE_STATE_DIR", None)
+                else:
+                    os.environ["CREATIVE_STATE_DIR"] = old_env

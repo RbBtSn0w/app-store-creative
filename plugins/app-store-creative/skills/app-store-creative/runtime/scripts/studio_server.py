@@ -948,8 +948,9 @@ def make_handler(root, config, config_bytes=None, asset_bytes=None):
 
 def run_studio_server(port: int = 3100, repo_root: Optional[Path] = None, config_path: Optional[Path] = None):
     """Run Studio HTTP server synchronously with SO_REUSEADDR enabled."""
-    repo = repo_root or Path.cwd()
-    cfg = config_path or (repo / "creative.config.json")
+    from configuration_layers import discover_config_path
+    repo = (repo_root or Path.cwd()).resolve()
+    cfg = config_path if config_path is not None else discover_config_path(repo)
     handler = make_handler(repo, cfg)
 
     ThreadingHTTPServer.allow_reuse_address = True
