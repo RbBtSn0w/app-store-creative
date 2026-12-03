@@ -10,6 +10,7 @@ import studio_contract as contract
 import os
 import shutil
 import socket
+import socketserver
 import signal
 import subprocess
 import sys
@@ -85,6 +86,19 @@ def find_chrome_binary() -> Optional[str]:
     return None
 
 
+class _LoopbackThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def server_bind(self):
+        # Skip HTTPServer.server_bind()'s socket.getfqdn() reverse-DNS lookup,
+        # which can stall ~35s on macOS CI runners without local PTR caching.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
 class LocalServerContext:
     """Manages background studio server during export with health polling."""
 
@@ -93,15 +107,20 @@ class LocalServerContext:
         self.asset_bytes = asset_bytes
         self.repo_root = repo_root
         self.config_path = config_path
-        self.port = port or find_free_port(3100)
+        self._requested_port = port
+        self.port = port or 0
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
     def __enter__(self):
         handler = make_handler(self.repo_root, self.config_path, self.config_bytes, self.asset_bytes)
-        ThreadingHTTPServer.allow_reuse_address = True
-        self.server = ThreadingHTTPServer(("127.0.0.1", self.port), handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.server = _LoopbackThreadingHTTPServer(("127.0.0.1", self._requested_port or 0), handler)
+        self.port = self.server.server_port
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
         try:
             self.thread.start()
         except BaseException:

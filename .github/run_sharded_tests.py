@@ -25,18 +25,46 @@ from pathlib import Path
 SLOWEST_COUNT = 10
 _FRAME_PATTERN = re.compile(r'File "(?P<path>[^"]+)", line (?P<line>\d+)')
 
+# Estimated weights (seconds) from CI shard telemetry for LPT balanced sharding.
+DEFAULT_FILE_WEIGHTS: dict[str, float] = {
+    "test_remote_observations.py": 95.0,
+    "test_native_preview_archive.py": 55.0,
+    "test_reverse_relocation_cycles.py": 45.0,
+    "test_configuration_local_reverse_execution.py": 25.0,
+    "test_quarantine_location_recovery.py": 25.0,
+    "test_configuration_location_migration.py": 20.0,
+    "test_reverse_configuration_rollback.py": 18.0,
+    "test_multiplatform_ios_duo_appclip.py": 15.0,
+    "test_audio_tts_capabilities.py": 12.0,
+    "test_candidate_review.py": 12.0,
+    "test_artifact_policy.py": 10.0,
+    "test_configuration_studio_save.py": 10.0,
+}
+
 
 def discover_and_shard(
     tests_dir: Path,
     pattern: str,
     shard: int,
     total: int,
+    *,
+    weights: dict[str, float] | None = None,
 ) -> list[Path]:
-    """Find and return test files assigned to the given shard (1-indexed)."""
+    """Find and return test files assigned to the given shard (1-indexed) using LPT balancing."""
     all_files = sorted(tests_dir.glob(pattern))
     if not all_files:
         raise ValueError(f"No test files found in {tests_dir} matching {pattern}")
-    return [f for idx, f in enumerate(all_files) if idx % total == (shard - 1)]
+    if total == 1:
+        return all_files
+    weight_map = DEFAULT_FILE_WEIGHTS if weights is None else weights
+    ordered = sorted(all_files, key=lambda item: -weight_map.get(item.name, 1.0))
+    buckets: list[list[Path]] = [[] for _ in range(total)]
+    loads = [0.0] * total
+    for item in ordered:
+        idx = min(range(total), key=lambda i: (loads[i], len(buckets[i]), i))
+        buckets[idx].append(item)
+        loads[idx] += weight_map.get(item.name, 1.0)
+    return sorted(buckets[shard - 1])
 
 
 def _escape_data(value: str) -> str:
