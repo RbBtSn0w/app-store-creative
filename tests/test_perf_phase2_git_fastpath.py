@@ -20,7 +20,17 @@ import configuration_layers
 import storage_git_policy
 
 
+def _clean_git_env() -> dict[str, str]:
+    env = storage_git_policy.git_environment()
+    for key in ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"):
+        env.pop(key, None)
+    return env
+
+
 class Phase2GitFastPathTests(unittest.TestCase):
+    def _git(self, repo: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=_clean_git_env())
+
     def test_repository_for_skips_git_subprocess_outside_git_repos(self):
         with tempfile.TemporaryDirectory() as tmp:
             outside = Path(tmp).resolve() / "project" / "sub" / "file.json"
@@ -33,15 +43,15 @@ class Phase2GitFastPathTests(unittest.TestCase):
             base = Path(tmp).resolve()
             main_repo = base / "repo"
             main_repo.mkdir()
-            subprocess.run(["git", "-C", str(main_repo), "init", "-q"], check=True)
-            subprocess.run(["git", "-C", str(main_repo), "config", "user.name", "Test"], check=True)
-            subprocess.run(["git", "-C", str(main_repo), "config", "user.email", "t@example.invalid"], check=True)
+            self._git(main_repo, "init", "-q")
+            self._git(main_repo, "config", "user.name", "Test")
+            self._git(main_repo, "config", "user.email", "t@example.invalid")
             (main_repo / "README.md").write_text("hi\n")
-            subprocess.run(["git", "-C", str(main_repo), "add", "README.md"], check=True)
-            subprocess.run(["git", "-C", str(main_repo), "commit", "-qm", "init"], check=True)
+            self._git(main_repo, "add", "README.md")
+            self._git(main_repo, "commit", "-qm", "init")
 
             wt = base / "worktree"
-            subprocess.run(["git", "-C", str(main_repo), "worktree", "add", "-q", str(wt)], check=True)
+            self._git(main_repo, "worktree", "add", "-q", str(wt))
 
             self.assertEqual(storage_git_policy.repository_for(main_repo / "sub/file.json"), main_repo)
             self.assertEqual(storage_git_policy.repository_for(wt / "nested/file.json"), wt)
@@ -49,7 +59,7 @@ class Phase2GitFastPathTests(unittest.TestCase):
     def test_verify_local_git_protection_still_enforces_rules_with_cached_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve()
-            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            self._git(repo, "init", "-q")
             (repo / ".gitignore").write_text("/creative.config.local.json\n")
             (repo / "creative.config.json").write_text(json.dumps({"project": {"id": "demo"}, "cards": []}))
             local_cfg = repo / "creative.config.local.json"
@@ -62,7 +72,7 @@ class Phase2GitFastPathTests(unittest.TestCase):
             parent_repo = Path(tmp).resolve()
             sub = parent_repo / "subproject"
             sub.mkdir()
-            subprocess.run(["git", "-C", str(parent_repo), "init", "-q"], check=True)
+            self._git(parent_repo, "init", "-q")
             (parent_repo / ".gitignore").write_text("/subproject/creative.config.local.json\n")
             cfg_path = sub / "creative.config.json"
             local_path = sub / "creative.config.local.json"
@@ -71,8 +81,8 @@ class Phase2GitFastPathTests(unittest.TestCase):
 
             original_compose = configuration_layers.compose
             def compose_and_init_nested(*args, **kwargs):
-                subprocess.run(["git", "-C", str(sub), "init", "-q"], check=True)
-                subprocess.run(["git", "-C", str(sub), "add", "-f", "creative.config.local.json"], check=True)
+                self._git(sub, "init", "-q")
+                self._git(sub, "add", "-f", "creative.config.local.json")
                 return original_compose(*args, **kwargs)
 
             with mock.patch.object(configuration_layers, "compose", side_effect=compose_and_init_nested):
@@ -82,7 +92,7 @@ class Phase2GitFastPathTests(unittest.TestCase):
     def test_load_reuses_repository_once_when_git_marker_is_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve()
-            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            self._git(repo, "init", "-q")
             (repo / ".gitignore").write_text("/creative.config.local.json\n")
             cfg_path = repo / "creative.config.json"
             local_path = repo / "creative.config.local.json"
