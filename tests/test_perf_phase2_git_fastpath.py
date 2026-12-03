@@ -1,0 +1,58 @@
+"""Regression tests for Phase 2 Git fast-path lookup and layered verification."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT = TESTS_DIR.parents[0]
+SCRIPTS = ROOT / "plugins/app-store-creative/skills/app-store-creative/runtime/scripts"
+
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import configuration_layers
+import storage_git_policy
+
+
+class Phase2GitFastPathTests(unittest.TestCase):
+    def test_repository_for_skips_git_subprocess_outside_git_repos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp).resolve() / "project" / "sub" / "file.json"
+            outside.parent.mkdir(parents=True)
+            with mock.patch.object(storage_git_policy.subprocess, "run", side_effect=AssertionError("git must not run")):
+                self.assertIsNone(storage_git_policy.repository_for(outside))
+
+    def test_repository_for_detects_git_repo_and_worktree_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            main_repo = base / "repo"
+            main_repo.mkdir()
+            subprocess.run(["git", "-C", str(main_repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(main_repo), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(main_repo), "config", "user.email", "t@example.invalid"], check=True)
+            (main_repo / "README.md").write_text("hi\n")
+            subprocess.run(["git", "-C", str(main_repo), "add", "README.md"], check=True)
+            subprocess.run(["git", "-C", str(main_repo), "commit", "-qm", "init"], check=True)
+
+            wt = base / "worktree"
+            subprocess.run(["git", "-C", str(main_repo), "worktree", "add", "-q", str(wt)], check=True)
+
+            self.assertEqual(storage_git_policy.repository_for(main_repo / "sub/file.json"), main_repo)
+            self.assertEqual(storage_git_policy.repository_for(wt / "nested/file.json"), wt)
+
+    def test_verify_local_git_protection_still_enforces_rules_with_cached_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            (repo / ".gitignore").write_text("/creative.config.local.json\n")
+            (repo / "creative.config.json").write_text(json.dumps({"project": {"id": "demo"}, "cards": []}))
+            local_cfg = repo / "creative.config.local.json"
+            local_cfg.write_text(json.dumps({"schema_version": 1, "project_id": "demo", "storage": {"workspaceRoot": "w"}}))
+            layers = configuration_layers.load(repo, repo / "creative.config.json")
+            self.assertEqual(layers.sources["workspaceRoot"], "local")

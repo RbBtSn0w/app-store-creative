@@ -12,12 +12,25 @@ def git_environment():
     return environment
 
 
+def _has_git_marker(directory: Path) -> bool:
+    for candidate in (directory, *directory.parents):
+        marker = candidate / '.git'
+        try:
+            if marker.is_symlink() or marker.exists():
+                return True
+        except OSError:
+            return True
+    return False
+
+
 def repository_for(path):
     directory = Path(path).parent
     while not directory.exists():
         if directory == directory.parent:
             return None
         directory = directory.parent
+    if not _has_git_marker(directory):
+        return None
     try:
         result = subprocess.run(['git', '-C', str(directory), 'rev-parse', '--show-toplevel'],
             capture_output=True, env=git_environment())
