@@ -3,13 +3,26 @@ from pathlib import Path
 import re
 
 
-IMPORT_PATH = re.compile(r'^api/inputs/([a-z0-9]+)/capture\.(png|jpg|jpeg)$')
+IMPORT_PATH = re.compile(r'^(?:api/inputs|managed/imports)/([a-z0-9]+)/capture\.(png|jpg|jpeg)$')
 SNAPSHOT_INDEX = '.creative-input-snapshot.json'
 
 
 def imported_identity(name):
     match = IMPORT_PATH.fullmatch(name.lstrip('/')) if isinstance(name, str) else None
     return match.group(1) if match else None
+
+
+def sanitize_archive_input_path(logical_path):
+    """Map internal workspace/API aliases to stable portable archive paths."""
+    name = logical_path.lstrip('/')
+    match = re.fullmatch(r'api/inputs/([a-z0-9]+)/capture\.(png|jpg|jpeg)', name)
+    if match:
+        return f'managed/imports/{match.group(1)}/capture.{match.group(2)}'
+    if name.startswith('.creative/inputs/'):
+        return 'managed/inputs/' + name[len('.creative/inputs/'):]
+    if name.startswith('.creative/'):
+        return 'managed/' + name[len('.creative/'):]
+    return name
 
 
 def write_snapshot_index(root, sources):

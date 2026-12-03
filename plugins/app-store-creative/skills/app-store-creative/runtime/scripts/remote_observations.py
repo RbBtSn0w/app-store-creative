@@ -7,7 +7,7 @@ import re
 FACTS = {
     'upload': {'found', 'source_checksum'},
     'processing': {'processing_state'},
-    'media': {'media_verified'},
+    'media': {'media_verified', 'image_width', 'image_height'},
     'playback': {'media_verified'},
     'poster': {'poster_verified', 'poster_frame_time_code', 'poster_width', 'poster_height'},
 }
@@ -20,8 +20,8 @@ def validate_observation_facts(gate, facts):
     for key, value in facts.items():
         if key in ('found', 'media_verified', 'poster_verified') and not isinstance(value, bool):
             raise ValueError('Observation facts require boolean verification values')
-        if key in ('poster_width', 'poster_height') and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
-            raise ValueError('Invalid poster dimensions')
+        if key in ('poster_width', 'poster_height', 'image_width', 'image_height') and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+            raise ValueError('Invalid poster or image dimensions')
         if key == 'source_checksum' and (not isinstance(value, str) or not re.fullmatch('[0-9a-f]{32}', value)):
             raise ValueError('Invalid source checksum')
         if key == 'processing_state' and value not in ('COMPLETE', 'FAILED', 'PROCESSING', 'UPLOADING', 'UNKNOWN'):
@@ -54,6 +54,8 @@ def gate_result(asset, gate, facts, source):
     elif gate == 'processing':
         return {'COMPLETE': 'PASS', 'FAILED': 'FAIL'}.get(facts.get('processing_state'), 'UNKNOWN')
     elif gate in ('media', 'playback'):
+        if facts.get('media_verified') is False:
+            return 'FAIL'
         if source not in {'browser', 'media-probe', 'human-review'}:
             return 'UNKNOWN'
         return {True: 'PASS', False: 'FAIL'}.get(facts.get('media_verified'), 'UNKNOWN')
@@ -125,6 +127,74 @@ def retrieve_observation_evidence(path, expected_sha256, backend_root, destinati
 
 
 class ObservationOperations:
+    def _find_identical_observation(self, publication_id, observation):
+        allowed = {'plan_sha256', 'target', 'artifact_id', 'remote_id', 'gate', 'source',
+                   'observed_at', 'evidence_reference', 'evidence_sha256', 'facts', 'supersedes'}
+        if (not isinstance(observation, dict)
+                or set(observation) - allowed
+                or not (allowed - {'supersedes'}) <= set(observation)):
+            return None
+        raw_supersedes = observation.get('supersedes', [])
+        if (not isinstance(raw_supersedes, list)
+                or any(not isinstance(item, str) or not item for item in raw_supersedes)
+                or len(set(raw_supersedes)) != len(raw_supersedes)):
+            return None
+        normalized_supersedes = sorted(raw_supersedes)
+        records_dir = self.paths.workspace / 'records/remote-observations'
+        if not records_dir.exists():
+            return None
+        existing_records = [self._read('remote-observations', path.stem)
+                            for path in sorted(records_dir.glob('*.json'))]
+        existing_records = [r for r in existing_records if r.get('publication_id') == publication_id]
+        superseded = {identity for item in existing_records for identity in item.get('supersedes', [])}
+        compare_keys = (
+            'plan_sha256', 'target', 'artifact_id', 'remote_id', 'gate',
+            'source', 'observed_at', 'evidence_reference', 'evidence_sha256', 'facts',
+        )
+        for existing in existing_records:
+            if existing['id'] in superseded:
+                continue
+            if (all(existing.get(k) == observation.get(k) for k in compare_keys)
+                    and sorted(existing.get('supersedes', [])) == normalized_supersedes):
+                return existing
+        return None
+
+    def record_observations_batch(self, publication_id, payload, evidence):
+        items = payload.get('observations') if isinstance(payload, dict) else payload
+        if not isinstance(items, list) or not items:
+            raise ValueError('Batch observation requires a nonempty observations list')
+        if not isinstance(evidence, bytes) or not evidence:
+            raise ValueError('Observation evidence bytes must be nonempty')
+        evidence_digest = hashlib.sha256(evidence).hexdigest()
+        results = []
+        recorded_count = duplicate_count = error_count = 0
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                error_count += 1
+                results.append({'index': idx, 'artifact_id': None, 'gate': None, 'status': 'error',
+                                'observation_id': None, 'verdict': None, 'error': 'Invalid observation fields'})
+                continue
+            existing = self._find_identical_observation(publication_id, item)
+            if existing is not None and item.get('evidence_sha256') == evidence_digest:
+                duplicate_count += 1
+                results.append({'index': idx, 'artifact_id': existing['artifact_id'], 'gate': existing['gate'],
+                                'status': 'duplicate', 'observation_id': existing['id'],
+                                'verdict': existing['verdict'], 'error': None})
+                continue
+            try:
+                saved = self.record_observation(publication_id, item, evidence)
+                recorded_count += 1
+                results.append({'index': idx, 'artifact_id': saved['artifact_id'], 'gate': saved['gate'],
+                                'status': 'recorded', 'observation_id': saved['id'],
+                                'verdict': saved['verdict'], 'error': None})
+            except (ValueError, TypeError) as err:
+                error_count += 1
+                results.append({'index': idx, 'artifact_id': item.get('artifact_id'), 'gate': item.get('gate'),
+                                'status': 'error', 'observation_id': None, 'verdict': None, 'error': str(err)})
+        return {'publication_id': publication_id, 'remote_write': False, 'total': len(items),
+                'recorded_count': recorded_count, 'duplicate_count': duplicate_count,
+                'error_count': error_count, 'all_succeeded': error_count == 0, 'results': results}
+
     def record_observation(self, publication_id, observation, evidence):
         from record_primitives import canonical, identifier
         allowed = {'plan_sha256', 'target', 'artifact_id', 'remote_id', 'gate', 'source',
@@ -157,14 +227,22 @@ class ObservationOperations:
                 if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,256}', value) or value.lower().startswith(('/', 'file:', 'http:', 'https:')):
                     raise ValueError('Observation references must be sanitized executor identities')
             validate_observation_facts(gate, facts)
-            observed = datetime.fromisoformat(observation['observed_at'])
+            observed_at = observation['observed_at']
+            if not isinstance(observed_at, str):
+                raise ValueError('Observation time must be an ISO-8601 string')
+            observed = datetime.fromisoformat(observed_at)
             if observed.tzinfo is None or observed > datetime.now(timezone.utc) + timedelta(minutes=5):
                 raise ValueError('Observation time must be timezone-aware and not in the future')
             supersedes = observation.get('supersedes', [])
-            if not isinstance(supersedes, list) or len(set(supersedes)) != len(supersedes):
+            if (not isinstance(supersedes, list)
+                    or any(not isinstance(identity, str) or not identity for identity in supersedes)
+                    or len(set(supersedes)) != len(supersedes)):
                 raise ValueError('Supersession requires unique observation identities')
             for identity in supersedes:
-                prior = self._read('remote-observations', identity)
+                try:
+                    prior = self._read('remote-observations', identity)
+                except FileNotFoundError as error:
+                    raise ValueError(f'Unknown superseded observation identity: {identity}') from error
                 if any(prior[key] != observation[key] for key in ('artifact_id', 'gate', 'plan_sha256')) or prior['publication_id'] != publication_id:
                     raise ValueError('Supersession crosses observation scope')
                 if datetime.fromisoformat(prior['observed_at']) > observed:
@@ -281,9 +359,12 @@ class ObservationOperations:
             scoped = [o for o in active if o['artifact_id'] == asset['artifact_id']]
             remote_ids = {o['remote_id'] for o in scoped}
             for gate in requirements(asset):
-                matching = [o for o in scoped if o['gate'] == gate]
+                matching = sorted([o for o in scoped if o['gate'] == gate],
+                                  key=lambda item: datetime.fromisoformat(item['observed_at']))
                 verdicts = {gate_result(asset, gate, o['facts'], o['source']) if datetime.fromisoformat(o['observed_at']) >= cutoff else 'UNKNOWN'
                             for o in matching}
+                latest = matching[-1] if matching else None
+                fresh = (datetime.fromisoformat(latest['observed_at']) >= cutoff) if latest else None
                 if len(remote_ids) > 1 or {'PASS', 'FAIL'} <= verdicts:
                     verdict = 'CONFLICT'
                 elif 'FAIL' in verdicts:
@@ -292,8 +373,23 @@ class ObservationOperations:
                     verdict = 'PASS'
                 else:
                     verdict = 'UNKNOWN'
+                if verdict == 'UNKNOWN':
+                    if not matching:
+                        missing_evidence = ['No observation recorded for gate']
+                    elif fresh is False:
+                        missing_evidence = ['Latest observation is stale']
+                    elif gate in ('media', 'playback', 'poster'):
+                        missing_evidence = ['Independent visual/playback verification evidence required']
+                    else:
+                        missing_evidence = ['Incomplete observation facts']
+                else:
+                    missing_evidence = []
                 gates.append({'artifact_id': asset['artifact_id'], 'gate': gate, 'status': verdict,
-                              'observations': [o['id'] for o in matching]})
+                              'observations': [o['id'] for o in matching],
+                              'latest_observed_at': latest['observed_at'] if latest else None,
+                              'fresh': fresh,
+                              'latest_facts': latest['facts'] if latest else None,
+                              'missing_evidence': missing_evidence})
         approvals = self._approval_status_records()
         approved = any(not errors and self._upload_approval_matches(a, plan, plan_hash) for a, errors in approvals)
         from pathlib import Path
@@ -409,6 +505,7 @@ class ObservationOperations:
         for evidence in self._observation_evidence_exports(publication_id, plan_hash):
             export('evidence', evidence['id'], evidence)
         plan = self._read('publications', publication_id, 'plan')
+        exported_approvals = []
         for path in (self.paths.workspace / 'records/approvals').glob('*.json'):
             approval = self._read('approvals', path.stem)
             if self._upload_approval_matches(approval, plan, plan_hash):
@@ -416,4 +513,57 @@ class ObservationOperations:
                     'publication_id', 'plan_sha256', 'target')}
                 sanitized['authorization_reference_sha256'] = hashlib.sha256(approval['authorization_reference'].encode()).hexdigest()
                 export('approvals', approval['id'], sanitized)
+                exported_approvals.append(sanitized)
+        state = self._publication_state(publication_id)
+        gates_by_asset = {}
+        for g in state.get('gates', []):
+            gates_by_asset.setdefault(g['artifact_id'], []).append({
+                'gate': g['gate'],
+                'status': g['status'],
+                'latest_observed_at': g.get('latest_observed_at'),
+                'fresh': g.get('fresh'),
+                'missing_evidence': g.get('missing_evidence', []),
+            })
+        ev_refs = sorted(
+            {(obs['evidence_reference'], obs['evidence_sha256'])
+             for p in (self.paths.workspace / 'records/remote-observations').glob('*.json')
+             for obs in [self._read('remote-observations', p.stem)]
+             if obs['publication_id'] == publication_id and obs['plan_sha256'] == plan_hash}
+        )
+        summary = {
+            'schema_version': 1,
+            'publication_id': publication_id,
+            'delivery_id': plan.get('delivery_id'),
+            'plan_sha256': plan_hash,
+            'manifest_sha256': plan.get('manifest_sha256'),
+            'target': plan.get('target'),
+            'archive_policy': plan.get('archive_policy'),
+            'asc_guidance': plan.get('asc_guidance'),
+            'upload_approvals': sorted(exported_approvals, key=lambda item: item['id']),
+            'assets': [
+                {
+                    'artifact_id': asset['artifact_id'],
+                    'path': asset['path'],
+                    'role': asset['role'],
+                    **({'surface': asset['surface']} if 'surface' in asset else {}),
+                    'sha256': asset['sha256'],
+                    **({'source_checksum': asset['source_checksum']} if 'source_checksum' in asset else {}),
+                    'gates': gates_by_asset.get(asset['artifact_id'], []),
+                }
+                for asset in plan.get('assets', [])
+            ],
+            'evidence_references': [{'evidence_reference': ref, 'evidence_sha256': sha} for ref, sha in ev_refs],
+            'remote_write': False,
+        }
+        summary_path = root / 'handoff-summary.json'
+        if summary_path.is_symlink():
+            raise ValueError('Publication handoff summary path is symlinked')
+        summary_bytes = canonical(summary)
+        if not summary_path.exists() or summary_path.read_bytes() != summary_bytes:
+            from safe_staging import staged_file
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            with staged_file(summary_path.parent) as staged:
+                staged.stream.write(summary_bytes)
+                staged.sync()
+                staged.replace(summary_path)
         return count

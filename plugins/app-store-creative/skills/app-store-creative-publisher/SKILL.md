@@ -36,15 +36,17 @@ The scope requires exactly `target`, `artifact_id`, `localization_id`, `remote_i
 plan; the artifact must be its selected preview. The ASC executor must verify
 the app/version/localization relationship before supplying scope. References
 must be sanitized identities, and observation time must be timezone-aware.
-Normalization returns a wrapper object (`{"remote_write": false, "observations": [...]}`), not a standalone observation record. Passing the wrapper directly to `publication observe --observation` fails with `Invalid observation fields`. Extract each item from `.observations[]` into its own JSON file before registering:
+Normalization returns a wrapper object (`{"remote_write": false, "observations": [...]}`), not a standalone observation record. Passing the wrapper directly to `publication observe --observation` fails with `Invalid observation fields`. Register all items via `publication observe-batch` (idempotent on retries, reporting per-item results and preserving original response bytes), or extract individual `.observations[]` items for `publication observe`:
 
 ```sh
 python3 <runtime-root>/scripts/app_store_creative.py publication normalize-asc-preview --repo <repo> --id <publication-id> --response <asc-preview-list.json> --scope <executor-scope.json> > normalized.json
+python3 <runtime-root>/scripts/app_store_creative.py publication observe-batch --repo <repo> --id <publication-id> --observations normalized.json --evidence <asc-preview-list.json>
+# Or register one item manually:
 python3 -c "import json, pathlib; data = json.loads(pathlib.Path('normalized.json').read_text()); [pathlib.Path(f'obs-{i}.json').write_text(json.dumps(item)) for i, item in enumerate(data['observations'])]"
 python3 <runtime-root>/scripts/app_store_creative.py publication observe --repo <repo> --id <publication-id> --observation obs-0.json --evidence <asc-preview-list.json>
 ```
 
-The same `.observations[]` wrapper contract applies to `publication normalize-asc-screenshots`.
+Both `publication normalize-asc-preview` and `publication normalize-asc-screenshots` accept single-localization payloads (`versionLocalizationId` + `sets`) as well as aggregate multi-locale responses (`localizations[]`) while always hashing the original unmodified response bytes into `evidence_sha256`. `publication export --confirm` also writes a sanitized `handoff-summary.json` summarizing upload approvals, `asc_guidance`, per-asset gates, and evidence references without exposing host paths.
 Normalization hashes the original response bytes into `evidence_sha256`; retain
 that exact file under the executor evidence reference. Missing or changed bytes
 are refused at registration. The hash does not authenticate the executor or

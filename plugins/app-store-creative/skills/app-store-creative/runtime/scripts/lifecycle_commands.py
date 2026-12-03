@@ -261,6 +261,10 @@ def add_commands(subparsers):
     observation.add_argument('--id', required=True)
     observation.add_argument('--observation', type=Path, required=True)
     observation.add_argument('--evidence', type=Path, required=True)
+    observation_batch = publication.add_parser('observe-batch')
+    observation_batch.add_argument('--id', required=True)
+    observation_batch.add_argument('--observations', type=Path, required=True)
+    observation_batch.add_argument('--evidence', type=Path, required=True)
     retain = publication.add_parser('retain-evidence')
     retain.add_argument('--observation-id', required=True)
     retain.add_argument('--evidence', type=Path, required=True)
@@ -579,6 +583,11 @@ def execute(args):
             observation = json.loads(_read_regular(local(args.observation)))
             evidence = _read_regular(local(args.evidence))
             return core.record_observation(args.id, observation, evidence)
+        if args.action == 'observe-batch':
+            from configuration_layers import _read_regular
+            payload = json.loads(_read_regular(local(args.observations)))
+            evidence = _read_regular(local(args.evidence))
+            return core.record_observations_batch(args.id, payload, evidence)
         if args.action == 'export':
             return core.export_publication(args.id, args.confirm)
         if args.action == 'preparation-status':
