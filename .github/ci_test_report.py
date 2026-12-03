@@ -128,8 +128,10 @@ def render(
         failed = len(report["problems"])
         result = (f"❌ {failed} failed" if failed else
                   "❌ Failed" if report.get("successful") is False else "✅ Passed")
+        tier = report.get("tier")
+        shard_label = f"{shard}/{expected_shards} ({_cell(tier)})" if tier and tier != "all" else f"{shard}/{expected_shards}"
         lines.append(
-            f"| {shard}/{expected_shards} | {result} | {report['tests_run']:,} "
+            f"| {shard_label} | {result} | {report['tests_run']:,} "
             f"| {len(report['skipped']):,} | {format_duration(report['elapsed'])} |"
         )
     lines.append("")

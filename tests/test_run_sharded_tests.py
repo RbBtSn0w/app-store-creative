@@ -70,6 +70,54 @@ class ShardedTestRunnerTests(unittest.TestCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("error:", proc.stderr.lower())
 
+    def test_tiers_form_exact_disjoint_partition_of_repository_tests(self) -> None:
+        tests_dir = REPO_ROOT / "tests"
+        all_files = sorted(tests_dir.glob("test_*.py"))
+        fast = run_sharded_tests.discover_and_shard(tests_dir, "test_*.py", 1, 1, tier="fast")
+        integration = run_sharded_tests.discover_and_shard(tests_dir, "test_*.py", 1, 1, tier="integration")
+        media = run_sharded_tests.discover_and_shard(tests_dir, "test_*.py", 1, 1, tier="media")
+        self.assertTrue(fast and integration and media)
+        self.assertEqual(set(fast) & set(integration), set())
+        self.assertEqual(set(fast) & set(media), set())
+        self.assertEqual(set(integration) & set(media), set())
+        self.assertEqual(set(fast) | set(integration) | set(media), set(all_files))
+        for native_test in (
+            "test_approval_commit_integrity.py",
+            "test_reverse_configuration_layers.py",
+            "test_cross_filesystem_observation_evidence.py",
+            "test_configuration_installation_recovery.py",
+            "test_safe_staging.py",
+        ):
+            self.assertEqual(run_sharded_tests.classify_test_file(tests_dir / native_test), "integration")
+
+    def test_transitive_sibling_import_promotion_and_cycle_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            helper = root / "test_helper.py"
+            wrapper = root / "test_wrapper.py"
+            helper.write_text("from delivery_lifecycle import commit_directory\n")
+            wrapper.write_text("import test_helper\nimport unittest\n")
+            self.assertEqual(run_sharded_tests.classify_test_file(wrapper), "integration")
+
+            pure_a = root / "test_pure_a.py"
+            pure_b = root / "test_pure_b.py"
+            pure_a.write_text("import test_pure_b\n")
+            pure_b.write_text("import test_pure_a\n")
+            self.assertEqual(run_sharded_tests.classify_test_file(pure_a), "fast")
+            self.assertEqual(run_sharded_tests.classify_test_file(pure_b), "fast")
+
+    def test_ci_test_report_renders_tier_label_when_present(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / ".github"))
+        import ci_test_report
+        md = ci_test_report.render(
+            [
+                {"shard": 1, "tier": "fast", "tests_run": 10, "started_at": 0.0, "elapsed": 2.0,
+                 "problems": [], "skipped": [], "slowest": [], "successful": True},
+            ],
+            expected_shards=1,
+        )
+        self.assertIn("| 1/1 (fast) |", md)
+
     def test_cli_rejects_negative_test_timeout(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(RUNNER_SCRIPT), "--test-timeout", "-1"],

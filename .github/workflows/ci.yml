@@ -16,15 +16,74 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  validate-tests:
-    name: Unit tests (Shard ${{ matrix.shard }}/4)
-    # The plugin only runs on macOS, so tests exercise the darwin code paths.
+  unit-fast:
+    name: Unit tests (Fast · Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Run fast core & contract tests
+        run: >-
+          python3 .github/run_sharded_tests.py
+          --tier fast --shard 1 --total 1 --report-shard 1
+          --report test-reports/shard-1.json
+
+      - name: Upload shard report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-shard-1
+          path: test-reports/shard-1.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+  integration-macos:
+    name: Integration tests (macOS Shard ${{ matrix.shard }}/2)
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Run macOS storage, relocation, HTTP & crash tests
+        env:
+          SHARD_NUM: ${{ matrix.shard }}
+        run: |
+          REPORT_SHARD=$((SHARD_NUM + 1))
+          python3 .github/run_sharded_tests.py \
+            --tier integration --shard "$SHARD_NUM" --total 2 \
+            --report-shard "$REPORT_SHARD" \
+            --report "test-reports/shard-${REPORT_SHARD}.json"
+
+      - name: Upload shard report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-shard-${{ matrix.shard }}-integration
+          path: test-reports/shard-*.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+  media-macos:
+    name: Media & native tests (macOS)
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -44,18 +103,18 @@ jobs:
           ffmpeg -hide_banner -version | head -n 1
           ffprobe -hide_banner -version | head -n 1
 
-      - name: Run sharded unit tests
+      - name: Run media & native capture tests
         run: >-
           python3 .github/run_sharded_tests.py
-          --shard ${{ matrix.shard }} --total 4
-          --report test-reports/shard-${{ matrix.shard }}.json
+          --tier media --shard 1 --total 1 --report-shard 4
+          --report test-reports/shard-4.json
 
       - name: Upload shard report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-report-shard-${{ matrix.shard }}
-          path: test-reports/shard-${{ matrix.shard }}.json
+          name: test-report-shard-4
+          path: test-reports/shard-4.json
           if-no-files-found: ignore
           retention-days: 1
 
@@ -109,7 +168,7 @@ jobs:
 
   test-report:
     name: Test report
-    needs: [validate-tests, validate-crossfs]
+    needs: [unit-fast, integration-macos, media-macos, validate-crossfs]
     if: always()
     # Pinned so the summary page is not prefixed by runner-label migration notices.
     runs-on: ubuntu-24.04
@@ -203,7 +262,7 @@ jobs:
 
   release:
     name: Release (main only)
-    needs: [validate-tests, validate-distribution, validate-crossfs, test-report]
+    needs: [unit-fast, integration-macos, media-macos, validate-distribution, validate-crossfs, test-report]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15

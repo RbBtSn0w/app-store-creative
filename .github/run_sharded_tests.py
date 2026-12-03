@@ -13,6 +13,7 @@ job time out silently.
 from __future__ import annotations
 
 import argparse
+import ast
 import faulthandler
 import json
 import os
@@ -24,6 +25,32 @@ from pathlib import Path
 
 SLOWEST_COUNT = 10
 _FRAME_PATTERN = re.compile(r'File "(?P<path>[^"]+)", line (?P<line>\d+)')
+VALID_TIERS = ("all", "fast", "integration", "media")
+_MEDIA_NAME_TOKENS = ("preview", "recording", "video", "bgm", "audio", "poster")
+_INTEGRATION_NAME_TOKENS = (
+    "relocat",
+    "quarantine",
+    "purge",
+    "crossfs",
+    "cross_filesystem",
+    "crash",
+    "directory_exchange",
+    "directory_change",
+    "filesystem_permission",
+)
+_MEDIA_CONTENT_RE = re.compile(
+    r"\b(ffmpeg|ffprobe|swiftc|record_app_window|produce_app_preview|video_engine|"
+    r"bgm_lifecycle|macos_speech_synthesizer|sips|say)\b"
+)
+_INTEGRATION_CONTENT_RE = re.compile(
+    r"(darwin|hdiutil|renamex_np|clonefile|SIGKILL|LocalServerContext|studio_server|"
+    r"git_lfs|git_remote|git_archive|subprocess|apply_directory_change|exchange_directories|"
+    r"commit_directory|relocation_lifecycle|reverse_relocation|relocation_switch|cross_filesystem|"
+    r"safe_staging|staged_file|clone_or_copy|switch_relocation|plan_relocation|"
+    r"Lifecycle|artifact_lifecycle|delivery_lifecycle|publication_lifecycle|retention_lifecycle|"
+    r"input_lifecycle|inventory_lifecycle|production_lifecycle|configuration_layers|"
+    r"external_media_store|external_delivery_archive|storage_git_policy)"
+)
 
 # Estimated weights (seconds) from CI shard telemetry for LPT balanced sharding.
 DEFAULT_FILE_WEIGHTS: dict[str, float] = {
@@ -42,6 +69,45 @@ DEFAULT_FILE_WEIGHTS: dict[str, float] = {
 }
 
 
+def _sibling_test_imports(path: Path) -> list[Path]:
+    """Return existing sibling Python modules directly imported by a test file."""
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                modules.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module.split(".")[0])
+    siblings = []
+    for mod in sorted(modules):
+        candidate = path.parent / f"{mod}.py"
+        if candidate != path and candidate.is_file():
+            siblings.append(candidate)
+    return siblings
+
+
+def classify_test_file(path: Path) -> str:
+    """Partition a test module into `media`, `integration`, or `fast` (with transitive sibling closure)."""
+    def _classify(target: Path, seen: set[Path]) -> str:
+        name = target.name.lower()
+        text = target.read_text(encoding="utf-8", errors="ignore")
+        if any(token in name for token in _MEDIA_NAME_TOKENS) or _MEDIA_CONTENT_RE.search(text):
+            return "media"
+        if any(token in name for token in _INTEGRATION_NAME_TOKENS) or _INTEGRATION_CONTENT_RE.search(text):
+            return "integration"
+        for dep in _sibling_test_imports(target):
+            if dep not in seen and _classify(dep, seen | {dep}) in ("integration", "media"):
+                return "integration"
+        return "fast"
+
+    return _classify(path, {path})
+
+
 def discover_and_shard(
     tests_dir: Path,
     pattern: str,
@@ -49,11 +115,16 @@ def discover_and_shard(
     total: int,
     *,
     weights: dict[str, float] | None = None,
+    tier: str = "all",
 ) -> list[Path]:
     """Find and return test files assigned to the given shard (1-indexed) using LPT balancing."""
+    if tier not in VALID_TIERS:
+        raise ValueError(f"Unsupported test tier '{tier}'; expected one of {VALID_TIERS}")
     all_files = sorted(tests_dir.glob(pattern))
+    if tier != "all":
+        all_files = [f for f in all_files if classify_test_file(f) == tier]
     if not all_files:
-        raise ValueError(f"No test files found in {tests_dir} matching {pattern}")
+        raise ValueError(f"No test files found in {tests_dir} matching {pattern} for tier={tier}")
     if total == 1:
         return all_files
     weight_map = DEFAULT_FILE_WEIGHTS if weights is None else weights
@@ -214,6 +285,18 @@ def main() -> int:
         help="Write a JSON shard report to this path",
     )
     parser.add_argument(
+        "--tier",
+        choices=VALID_TIERS,
+        default="all",
+        help="Optional test tier filter: all, fast, integration, or media (default: all)",
+    )
+    parser.add_argument(
+        "--report-shard",
+        type=int,
+        default=None,
+        help="Logical shard ID written to --report when combining tiered CI jobs",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -225,6 +308,8 @@ def main() -> int:
         parser.error(f"--total must be >= 1, got {args.total}")
     if args.shard < 1 or args.shard > args.total:
         parser.error(f"--shard must be between 1 and {args.total}, got {args.shard}")
+    if args.report_shard is not None and args.report_shard < 1:
+        parser.error(f"--report-shard must be >= 1, got {args.report_shard}")
     if args.test_timeout < 0:
         parser.error(f"--test-timeout must be >= 0, got {args.test_timeout}")
 
@@ -237,7 +322,10 @@ def main() -> int:
     if str(runtime_dir) not in sys.path:
         sys.path.insert(0, str(runtime_dir))
 
-    shard_files = discover_and_shard(tests_dir, args.pattern, args.shard, args.total)
+    if args.tier == "all":
+        shard_files = discover_and_shard(tests_dir, args.pattern, args.shard, args.total)
+    else:
+        shard_files = discover_and_shard(tests_dir, args.pattern, args.shard, args.total, tier=args.tier)
     total_files = len(sorted(tests_dir.glob(args.pattern)))
 
     loader = unittest.defaultTestLoader
@@ -247,8 +335,9 @@ def main() -> int:
         tests = loader.loadTestsFromName(module_name)
         suite.addTests(tests)
 
+    tier_label = f" tier={args.tier}" if args.tier != "all" else ""
     print(
-        f"[shard {args.shard}/{args.total}] Loaded {suite.countTestCases()} test cases "
+        f"[shard {args.shard}/{args.total}{tier_label}] Loaded {suite.countTestCases()} test cases "
         f"across {len(shard_files)}/{total_files} test files",
         flush=True,
     )
@@ -273,7 +362,7 @@ def main() -> int:
         print("Strict test gate failed: skips, empty suite, or test failures.", flush=True)
 
     print(
-        f"[shard {args.shard}/{args.total}] Completed in {elapsed:.2f}s "
+        f"[shard {args.shard}/{args.total}{tier_label}] Completed in {elapsed:.2f}s "
         f"({'PASS' if successful else 'FAIL'})",
         flush=True,
     )
@@ -282,7 +371,10 @@ def main() -> int:
         for test, traceback_text in [*result.failures, *result.errors]:
             print(github_annotation(test.id(), traceback_text, repo_root), flush=True)
     if args.report:
-        report = build_report(args.shard, args.total, result, started_at, elapsed, repo_root)
+        report_shard = args.report_shard if args.report_shard is not None else args.shard
+        report = build_report(report_shard, args.total, result, started_at, elapsed, repo_root)
+        if args.tier != "all":
+            report["tier"] = args.tier
         report["fail_on_skip"] = args.fail_on_skip
         report["successful"] = bool(successful)
         args.report.parent.mkdir(parents=True, exist_ok=True)
