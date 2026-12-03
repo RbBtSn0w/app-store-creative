@@ -69,6 +69,7 @@ Local and external delivery paths compare revision, project, target, and parent 
 python3 <runtime-root>/scripts/app_store_creative.py publication plan --repo <repo> --delivery-id <delivery-id> --archive-commit <full-sha> [--archive-remote <remote-name>] --target <target.json>
 python3 <runtime-root>/scripts/app_store_creative.py approval record-upload --repo <repo> --publication-id <publication-id> --actor <human> --authorization-reference <human-message-reference> --confirm APPROVE
 python3 <runtime-root>/scripts/app_store_creative.py publication export --repo <repo> --id <publication-id> --confirm
+python3 <runtime-root>/scripts/app_store_creative.py publication observe-batch --repo <repo> --id <publication-id> --observations <normalized.json> --evidence <executor-evidence-file>
 python3 <runtime-root>/scripts/app_store_creative.py publication observe --repo <repo> --id <publication-id> --observation <bound-observation.json> --evidence <executor-evidence-file>
 python3 <runtime-root>/scripts/app_store_creative.py publication status --repo <repo> --id <publication-id>
 ```

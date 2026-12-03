@@ -42,15 +42,47 @@ def _preview_processing(attributes):
     return 'COMPLETE' if url else 'PROCESSING'
 
 
+def _select_localization_payload(response, localization_id):
+    """Select an explicit single-localization payload or entry from an aggregate `localizations[]` envelope."""
+    if not isinstance(response, dict):
+        raise ValueError('ASC response localization differs from the requested scope')
+    if 'localizations' in response:
+        if 'versionLocalizationId' in response or 'sets' in response:
+            raise ValueError('Ambiguous ASC response envelope mixing top-level and aggregate localizations')
+        entries = response['localizations']
+        if not isinstance(entries, list):
+            raise ValueError('Invalid ASC aggregate localizations list')
+        matches = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError('Invalid ASC aggregate localization entry')
+            vloc = entry.get('versionLocalizationId')
+            eid = entry.get('id')
+            if vloc is not None and eid is not None and vloc != eid:
+                raise ValueError('Invalid ASC aggregate localization entry')
+            resolved = vloc if vloc is not None else eid
+            if resolved is not None and (not isinstance(resolved, str) or not resolved.strip()):
+                raise ValueError('Invalid ASC aggregate localization entry')
+            if resolved == localization_id:
+                matches.append(entry)
+        if not matches:
+            raise ValueError('ASC response localization differs from the requested scope')
+        if len(matches) > 1:
+            raise ValueError('Ambiguous ASC response localization for requested scope')
+        return matches[0]
+    if response.get('versionLocalizationId') != localization_id:
+        raise ValueError('ASC response localization differs from the requested scope')
+    return response
+
+
 def preview_facts(response, localization_id, remote_id):
     """Select an explicit remote resource within an executor-resolved localization.
 
     The executor must independently bind the localization to the publication
     target. A URL or positive dimensions cannot prove playback or image loading.
     """
-    if not isinstance(response, dict) or response.get('versionLocalizationId') != localization_id:
-        raise ValueError('ASC response localization differs from the requested scope')
-    sets = response.get('sets')
+    scoped = _select_localization_payload(response, localization_id)
+    sets = scoped.get('sets')
     if not isinstance(sets, list):
         raise ValueError('Invalid ASC preview sets')
     matches = []
@@ -103,6 +135,8 @@ def media_response(plan, response, scope):
     target = plan['target']
     if target.get('kind') != 'customProductPageVersion':
         return response
+    if isinstance(response, dict) and 'localizations' in response:
+        raise ValueError('CPP evidence localization differs from the approved target')
     localization_fields = [response[key] for key in ('customProductPageLocalizationId', 'localizationId')
                            if key in response]
     if (target.get('cpp_localization_id') != scope['localization_id']
@@ -181,9 +215,8 @@ def screenshot_facts(response, localization_id, remote_id):
     The executor must independently bind the localization to the publication
     target. A URL or positive dimensions cannot prove image display.
     """
-    if not isinstance(response, dict) or response.get('versionLocalizationId') != localization_id:
-        raise ValueError('ASC response localization differs from the requested scope')
-    sets = response.get('sets')
+    scoped = _select_localization_payload(response, localization_id)
+    sets = scoped.get('sets')
     if not isinstance(sets, list):
         raise ValueError('Invalid ASC screenshot sets')
     matches = []

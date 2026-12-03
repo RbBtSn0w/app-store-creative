@@ -522,6 +522,8 @@ def main(argv=None):
         # Ensure CI gates fail if validation reported FAIL
         if isinstance(res, dict) and res.get("status") == "FAIL":
             return 2
+        if args.command == 'publication' and isinstance(res, dict) and res.get('error_count', 0) > 0:
+            return 1
         return 0
     except AscReadError as exc:
         print(json.dumps({"status": "unavailable", "reasonCode": "ascReadFailed", "error": str(exc)}), file=sys.stderr)

@@ -42,11 +42,18 @@ def verify_provenance(package, manifest, file_hashes):
             or graph.get('roots') != [asset['artifact_id'] for asset in manifest['assets']]):
         raise ValueError('Invalid archive provenance schema or roots')
     nodes = {}
+    implementations = []
+    seen_implementations = set()
     for node in graph['nodes']:
         if not isinstance(node, dict):
             raise ValueError('Invalid archive provenance node')
         from runtime_identity import validate
-        validate(node.get('implementation'))
+        from record_primitives import canonical
+        impl = validate(node.get('implementation'))
+        encoded_impl = canonical(impl)
+        if encoded_impl not in seen_implementations:
+            seen_implementations.add(encoded_impl)
+            implementations.append(impl)
         identity = safe_id(node.get('id'))
         path = relative_name(node.get('path'))
         if (identity in nodes or node.get('producer_status') != 'succeeded'
@@ -79,6 +86,7 @@ def verify_provenance(package, manifest, file_hashes):
         raise ValueError('Archive provenance dependency failure: ' + str(error)) from None
     if set(visited) != set(nodes):
         raise ValueError('Archive provenance contains unrelated nodes')
+    return implementations
 
 
 def _verify_portable_recipe(config):
@@ -91,13 +99,25 @@ def _verify_portable_recipe(config):
 
 def portable_recipe(config, input_names):
     """Transform reviewed source references without guessing their original spelling."""
+    from input_lifecycle import sanitize_archive_input_path
     config = {key: value for key, value in config.items() if key != 'storage'}
     _verify_portable_recipe(config)
     def rewrite(value):
         if isinstance(value, dict):
-            return {key: ('inputs/' + item.lstrip('/') if key in ('screenshot', 'source', 'imageUrl', 'audioSource', 'audio_source')
-                         and isinstance(item, str) and item.lstrip('/') in input_names else rewrite(item))
-                    for key, item in value.items()}
+            updated = {}
+            for key, item in value.items():
+                if key in ('screenshot', 'source', 'imageUrl', 'audioSource', 'audio_source') and isinstance(item, str):
+                    clean = item.lstrip('/')
+                    sanitized = sanitize_archive_input_path(clean)
+                    if clean in input_names:
+                        updated[key] = 'inputs/' + clean
+                    elif sanitized in input_names:
+                        updated[key] = 'inputs/' + sanitized
+                    else:
+                        updated[key] = item
+                else:
+                    updated[key] = rewrite(item)
+            return updated
         if isinstance(value, list):
             return [rewrite(item) for item in value]
         return value
@@ -204,7 +224,7 @@ def verify_archive(package, expected_sha256=None):
             or any(not isinstance(approval.get(key), str) or not approval[key].strip()
                    for key in ('actor', 'authorization_reference'))):
         raise ValueError('Archive design approval is not bound to passing validation')
-    verify_provenance(package, manifest, file_hashes)
+    producer_implementations = verify_provenance(package, manifest, file_hashes)
     import studio_contract
     recipe_config = json.loads((package / 'recipe/config.json').read_text())
     _verify_portable_recipe(recipe_config)
@@ -224,10 +244,23 @@ def verify_archive(package, expected_sha256=None):
     require_media_budget(recipe_config)
     if manifest.get('archive_policy') != archive_policy:
         raise ValueError('Manifest archive policy differs from recipe declaration')
-    scoped_targets = manifest.get('target', {}).get('targets') if isinstance(manifest.get('target'), dict) else None
-    _, findings = studio_contract.input_hashes(package / 'recipe', recipe_config, targets=scoped_targets)
+    manifest_target = manifest.get('target') if isinstance(manifest.get('target'), dict) else {}
+    scoped_targets = manifest_target.get('targets')
+    if not scoped_targets and isinstance(manifest_target.get('platform'), str):
+        try:
+            scoped_targets = studio_contract.resolve_platform_scope(
+                recipe_config, platform=manifest_target['platform']
+            )[1]
+        except ValueError:
+            scoped_targets = None
+    scoped_locales = manifest_target.get('locales')
+    _, findings = studio_contract.input_hashes(
+        package / 'recipe', recipe_config, targets=scoped_targets, locales=scoped_locales
+    )
     import video_engine
-    preview_entries = video_engine.resolve_preview_entries(recipe_config, targets=scoped_targets)
+    preview_entries = video_engine.resolve_preview_entries(
+        recipe_config, targets=scoped_targets, locales=scoped_locales
+    )
     for entry in preview_entries:
         src = entry['config'].get('source')
         if src:
@@ -241,8 +274,11 @@ def verify_archive(package, expected_sha256=None):
                 findings.append(f'Missing preview recipe audio source: {audio_source}')
     if findings:
         raise ValueError('Archive recipe integrity: ' + '; '.join(findings))
+    from runtime_identity import snapshot as runtime_snapshot
     return {'package_verified': True, 'recipe_verified': True, 'provenance_verified': True, 'manifest_sha256': sha,
-            'assets_count': len(manifest['assets']), 'files_count': len(names)}
+            'assets_count': len(manifest['assets']), 'files_count': len(names),
+            'producer_implementations': producer_implementations,
+            'validator_implementation': runtime_snapshot()}
 
 
 def media_changes(previous, current, previous_config, current_config, destination):
@@ -555,13 +591,19 @@ class DeliveryOperations:
         from record_primitives import dependency_closure
         return dependency_closure(identities, self.verify_artifact)
 
-    def _materialize(self, candidate, directory):
+    def _materialize(self, candidate, directory, *, sanitize_inputs=False):
+        from input_lifecycle import sanitize_archive_input_path, write_snapshot_index
         media = directory / 'media'; recipe = directory / 'recipe'; media.mkdir(); recipe.mkdir()
         closure = self._closure(candidate['artifacts'])
         names = set()
+        archive_inputs = {}
         for identity, data in closure.items():
             name = relative_name(data.get('logical_path') or '')
             selected = identity in candidate['artifacts']
+            if sanitize_inputs and not selected and data['role'] != 'render-evidence':
+                name = sanitize_archive_input_path(name)
+            if not selected and data['role'] != 'render-evidence':
+                archive_inputs[identity] = name
             target = (media if selected or data['role'] == 'render-evidence' else recipe) / name
             if target in names:
                 if target.read_bytes() != self.object_path(data['sha256']).read_bytes():
@@ -570,8 +612,7 @@ class DeliveryOperations:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.object_path(data['sha256']), target)
             names.add(target)
-        from input_lifecycle import write_snapshot_index
-        write_snapshot_index(recipe, {data['logical_path']: data['sha256'] for data in closure.values()
+        write_snapshot_index(recipe, {archive_inputs[data['id']]: data['sha256'] for data in closure.values()
             if data['role'] != 'render-evidence' and data['id'] not in candidate['artifacts']})
         return media, recipe, closure
 
@@ -755,13 +796,14 @@ class DeliveryOperations:
             parent_dir.mkdir(parents=True, exist_ok=True)
             destination = parent_dir / revision
             with tempfile.TemporaryDirectory(dir=parent_dir, prefix='.sealing-') as temporary:
-                staged = Path(temporary); media, recipe_inputs, closure = self._materialize(candidate, staged)
+                from input_lifecycle import sanitize_archive_input_path
+                staged = Path(temporary); media, recipe_inputs, closure = self._materialize(candidate, staged, sanitize_inputs=True)
                 # Separate recipe configuration from the inputs it references.
                 recipe_inputs.rename(staged / 'inputs-staging')
                 (staged / 'recipe').mkdir(); (staged / 'inputs-staging').rename(staged / 'recipe' / 'inputs')
                 config = json.loads(canonical(run['config'])); config.pop('storage', None)
                 _verify_portable_recipe(config)
-                input_names = {data['logical_path'] for identity, data in closure.items()
+                input_names = {sanitize_archive_input_path(data['logical_path']) for identity, data in closure.items()
                                if identity not in candidate['artifacts'] and data['role'] != 'render-evidence'}
                 reviewed_config = config
                 config = portable_recipe(reviewed_config, input_names)
@@ -779,17 +821,21 @@ class DeliveryOperations:
                 artifacts = [{'artifact_id': identity, 'path': 'media/' + closure[identity]['logical_path'],
                               'role': closure[identity]['role'], 'sha256': closure[identity]['sha256']}
                              for identity in candidate['artifacts']]
-                inputs = [{'artifact_id': identity, 'path': 'recipe/inputs/' + data['logical_path'], 'sha256': data['sha256']}
+                inputs = [{'artifact_id': identity, 'path': 'recipe/inputs/' + sanitize_archive_input_path(data['logical_path']), 'sha256': data['sha256']}
                           for identity, data in closure.items()
                           if identity not in candidate['artifacts'] and data['role'] != 'render-evidence']
                 provenance = []
                 for identity, data in closure.items():
-                    prefix = ('media/' if identity in candidate['artifacts'] else
-                              'evidence/render/' if data['role'] == 'render-evidence' else 'recipe/inputs/')
+                    if identity in candidate['artifacts']:
+                        archive_rel = 'media/' + data['logical_path']
+                    elif data['role'] == 'render-evidence':
+                        archive_rel = 'evidence/render/' + data['logical_path']
+                    else:
+                        archive_rel = 'recipe/inputs/' + sanitize_archive_input_path(data['logical_path'])
                     outcome = self._read('attempts', data['attempt_id'], 'outcome')
                     provenance.append({key: data[key] for key in
                         ('id', 'role', 'sha256', 'size_bytes', 'inputs', 'partial', 'run_id', 'attempt_id')})
-                    provenance[-1].update(path=prefix + data['logical_path'], producer_status=outcome['status'],
+                    provenance[-1].update(path=archive_rel, producer_status=outcome['status'],
                         implementation=self._read('attempts', data['attempt_id'], 'started')['implementation'])
                 (evidence / 'provenance.json').write_bytes(canonical({'schema_version': 1,
                     'roots': candidate['artifacts'], 'nodes': provenance}))
