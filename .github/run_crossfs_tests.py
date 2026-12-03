@@ -107,6 +107,16 @@ def cleanup_once(state, state_path=None):
         raise persistence_error
 
 
+def _signal_process_group(pgid, sig, *, allow_darwin_eperm=False):
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        if not (allow_darwin_eperm and sys.platform == 'darwin'):
+            raise
+
+
 def run_tests(repo, mount, report):
     command = [sys.executable, str(repo / '.github/run_sharded_tests.py'),
                '--shard', '1', '--total', '1', '--pattern', 'test_cross_filesystem*.py',
@@ -117,17 +127,11 @@ def run_tests(repo, mount, report):
         return process.wait(timeout=600)
     finally:
         # A watchdog can exit the leader while its workers still own volume files.
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        _signal_process_group(process.pid, signal.SIGTERM, allow_darwin_eperm=process.poll() is not None)
         try:
             process.wait(timeout=10)
         finally:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _signal_process_group(process.pid, signal.SIGKILL, allow_darwin_eperm=process.poll() is not None)
             process.wait(timeout=10)
 
 

@@ -410,10 +410,34 @@ class ReviewCleanupRegressionTests(unittest.TestCase):
             for process in processes:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
                     pass
                 process.wait(timeout=5)
                 process.stdout.close()
+
+    def test_run_tests_tolerates_darwin_eperm_after_leader_exit(self):
+        import errno
+        import signal
+        harness = importlib.import_module('run_crossfs_tests')
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 424242
+        fake_proc.wait.return_value = 1
+        fake_proc.poll.return_value = 1
+
+        def killpg_eperm(pgid, sig):
+            if sig == signal.SIGKILL:
+                raise PermissionError(errno.EPERM, 'Operation not permitted')
+
+        with mock.patch.object(harness.subprocess, 'Popen', return_value=fake_proc), \
+             mock.patch.object(harness.os, 'killpg', side_effect=killpg_eperm), \
+             mock.patch.object(harness.sys, 'platform', 'darwin'):
+            self.assertEqual(harness.run_tests(ROOT, Path('/tmp'), Path('/tmp/unused-eperm-report')), 1)
+
+        with mock.patch.object(harness.subprocess, 'Popen', return_value=fake_proc), \
+             mock.patch.object(harness.os, 'killpg', side_effect=killpg_eperm), \
+             mock.patch.object(harness.sys, 'platform', 'linux'):
+            with self.assertRaises(PermissionError):
+                harness.run_tests(ROOT, Path('/tmp'), Path('/tmp/unused-eperm-report'))
 
     def test_state_write_failure_does_not_prevent_verified_detach(self):
         harness = importlib.import_module('run_crossfs_tests')
