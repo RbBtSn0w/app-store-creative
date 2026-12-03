@@ -177,3 +177,69 @@ class Issue80WorkspaceReclaimCowTests(unittest.TestCase):
                 fallback_mode = safe_staging.clone_or_copy(src, dst_exdev)
             self.assertEqual(fallback_mode, "copy")
             self.assertEqual(dst_exdev.read_bytes(), b"immutable-cas-payload")
+
+    def test_reclaim_preserves_object_root_inside_cache_and_empty_active_attempt_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            create_mock_png(root / "captures/mac.png", 2880, 1800)
+            cfg = self._config()
+            cfg["storage"] = {
+                "workspaceRoot": ".creative",
+                "objectRoot": ".creative/.cache/objects",
+                "releaseRoot": "creative-releases",
+                "publicationRoot": "creative-publications",
+            }
+            (root / "creative.config.json").write_text(json.dumps(cfg))
+            core = lifecycle.Lifecycle.from_configuration(root)
+
+            # Register CAS artifact while objectRoot lives under .creative/.cache/objects
+            run = core.start_run({"platform": "MAC_OS", "version": "1.0.0"})
+            done_att = core.start_attempt(run["id"], "render", "owner")
+            work_done = core.work_path(done_att["id"])
+            (work_done / "inputs/captures").mkdir(parents=True)
+            (work_done / "inputs/captures/mac.png").write_bytes((root / "captures/mac.png").read_bytes())
+            cap_in = core.register(done_att["id"], work_done / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+            core.finish_attempt(done_att["id"], "succeeded")
+
+            # Empty completed attempt (excluded when include_completed_attempts=False)
+            done_empty_att = core.start_attempt(run["id"], "render", "owner")
+            work_done_empty = core.work_path(done_empty_att["id"])
+            (work_done_empty / "empty_sub").mkdir(parents=True)
+            core.finish_attempt(done_empty_att["id"], "succeeded")
+
+            # Active attempt with empty subdirs (must NEVER be pruned)
+            active_att = core.start_attempt(run["id"], "capture", "owner")
+            work_active = core.work_path(active_att["id"])
+            (work_active / "inputs").mkdir(parents=True)
+
+            # Sibling cache group junk
+            sibling = core.paths.cache / "thumbs" / "tmp.bin"
+            sibling.parent.mkdir(parents=True, exist_ok=True)
+            sibling.write_bytes(b"Z" * 1024)
+
+            inv = core.workspace_inventory()
+            group_names = {g["group"] for g in inv["cache_groups"]}
+            self.assertEqual(group_names, {"thumbs"})
+            self.assertNotIn("objects", group_names)
+
+            # Reclaim with include_cache=False, include_completed_attempts=False preserves empty active & excluded dirs
+            rec_noop = core.reclaim_workspace(
+                "owner",
+                "noop check",
+                include_cache=False,
+                include_completed_attempts=False,
+            )
+            self.assertEqual(rec_noop["reclaimed_files"], 0)
+            self.assertIn(active_att["id"], rec_noop["protected_attempts"])
+            self.assertTrue((work_active / "inputs").is_dir())
+            self.assertTrue((work_done_empty / "empty_sub").is_dir())
+
+            # Full reclaim deletes sibling cache and selected completed attempts while leaving objects & active dirs intact
+            rec_full = core.reclaim_workspace("owner", "prune cache and completed")
+            self.assertGreater(rec_full["reclaimed_files"], 0)
+            self.assertFalse(sibling.exists())
+            self.assertFalse(work_done.exists())
+            self.assertFalse(work_done_empty.exists())
+            self.assertTrue((work_active / "inputs").is_dir())
+            verified = core.verify_artifact(cap_in["id"])
+            self.assertEqual(verified["id"], cap_in["id"])

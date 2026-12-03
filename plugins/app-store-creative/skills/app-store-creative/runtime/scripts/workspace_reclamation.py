@@ -7,8 +7,14 @@ from pathlib import Path
 import stat
 
 
-def _dir_files(root: Path):
+def _is_protected_path(path: Path, protected_roots: tuple[Path, ...]) -> bool:
+    return any(path == prot or path.is_relative_to(prot) for prot in protected_roots)
+
+
+def _dir_files(root: Path, *, exclude_roots: tuple[Path, ...] = ()):
     """Collect regular files inside *root* strictly without following symlinks."""
+    if _is_protected_path(root, exclude_roots):
+        return []
     if root.is_symlink():
         raise ValueError(f'Symlinked workspace directory refused: {root}')
     if not root.exists():
@@ -16,12 +22,19 @@ def _dir_files(root: Path):
     files = []
     for current, dirs, names in os.walk(root, followlinks=False):
         base = Path(current)
+        kept_dirs = []
         for name in dirs:
             p = base / name
+            if _is_protected_path(p, exclude_roots):
+                continue
             if p.is_symlink():
                 raise ValueError(f'Symlinked workspace directory refused: {p}')
+            kept_dirs.append(name)
+        dirs[:] = kept_dirs
         for name in names:
             p = base / name
+            if _is_protected_path(p, exclude_roots):
+                continue
             info = p.lstat()
             if stat.S_ISLNK(info.st_mode):
                 raise ValueError(f'Symlinked workspace file refused: {p}')
@@ -33,7 +46,7 @@ def _dir_files(root: Path):
 def _cache_inventory(core):
     cache_root = core.paths.cache
     groups = {}
-    for path, size in _dir_files(cache_root):
+    for path, size in _dir_files(cache_root, exclude_roots=(core.paths.objects,)):
         rel = path.relative_to(cache_root)
         if rel.as_posix() == '.gitignore':
             continue
@@ -205,12 +218,14 @@ def inventory_workspace(core, *, keep_failed_diagnostics: bool = True, diagnosti
     }
 
 
-def _prune_empty_dirs(root: Path, *, stop_at: Path):
+def _prune_empty_dirs(root: Path, *, stop_at: Path, protected_roots: tuple[Path, ...] = ()):
     if not root.exists():
         return
     for current, dirs, names in os.walk(root, topdown=False, followlinks=False):
         p = Path(current)
         if p == stop_at:
+            continue
+        if any(p == prot or p.is_relative_to(prot) or prot.is_relative_to(p) for prot in protected_roots):
             continue
         if p.is_dir() and not p.is_symlink() and not any(p.iterdir()):
             p.rmdir()
@@ -235,6 +250,8 @@ def reclaim_workspace(
         attempts_raw = _attempt_inventory(core, keep_failed_diagnostics=keep_diag)
 
         targets = []
+        selected_attempt_dirs = []
+        work_root = core.paths.workspace / 'work'
         if include_cache:
             for grp in cache_raw:
                 if grp['eligible']:
@@ -242,10 +259,13 @@ def reclaim_workspace(
         for att in attempts_raw:
             if not att['eligible']:
                 continue
-            if att['classification'] == 'completed_attempt_eligible' and include_completed_attempts:
+            selected = (
+                (att['classification'] == 'completed_attempt_eligible' and include_completed_attempts)
+                or (att['classification'] == 'failed_diagnostic_eligible' and include_expired_diagnostics)
+            )
+            if selected:
                 targets.extend(att['paths'])
-            elif att['classification'] == 'failed_diagnostic_eligible' and include_expired_diagnostics:
-                targets.extend(att['paths'])
+                selected_attempt_dirs.append(work_root / att['attempt_id'])
 
         planned_bytes = 0
         reclaimed_bytes = 0
@@ -260,8 +280,9 @@ def reclaim_workspace(
             reclaimed_files += 1
 
         if include_cache:
-            _prune_empty_dirs(core.paths.cache, stop_at=core.paths.cache)
-        _prune_empty_dirs(core.paths.workspace / 'work', stop_at=core.paths.workspace / 'work')
+            _prune_empty_dirs(core.paths.cache, stop_at=core.paths.cache, protected_roots=(core.paths.objects,))
+        for attempt_dir in selected_attempt_dirs:
+            _prune_empty_dirs(attempt_dir, stop_at=work_root)
 
         protected_attempts = [a['attempt_id'] for a in attempts_raw if not a['eligible']]
         artifacts_dir = core.paths.workspace / 'records' / 'artifacts'
