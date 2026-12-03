@@ -752,7 +752,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             if path == '/api/config':
                 contract.check_config(payload)
                 with contract.WRITE_LOCK:
-                    from configuration_layers import load, compose
+                    from configuration_layers import is_consolidated_config_path, load, compose
                     layers = load(self.repo_root, self.config_path) if self.config_path.exists() else None
                     current_revision = '"' + layers.revision + '"' if layers else '"missing"'
                     expected = self.headers.get('If-Match')
@@ -763,7 +763,13 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                         self._json({"ok": False, "error": "Project or host-local configuration changed. Reload or keep your draft."}, 409)
                         return
                     from artifact_lifecycle import Lifecycle
-                    _, paths, _ = compose(self.repo_root, payload, layers.local_config if layers else None)
+                    consolidated = is_consolidated_config_path(self.repo_root, self.config_path)
+                    _, paths, _ = compose(
+                        self.repo_root,
+                        payload,
+                        layers.local_config if layers else None,
+                        consolidated_layout=consolidated,
+                    )
                     if layers:
                         previous_core = Lifecycle.from_configuration(self.repo_root, self.config_path)
                         owned = (previous_core.paths.workspace / 'owner.json').exists()

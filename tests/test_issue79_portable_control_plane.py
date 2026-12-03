@@ -232,3 +232,116 @@ class Issue79PortableControlPlaneTests(unittest.TestCase):
                     os.environ.pop("CREATIVE_STATE_DIR", None)
                 else:
                     os.environ["CREATIVE_STATE_DIR"] = old_env
+
+    def test_unexported_workspace_plan_discovery_target_validation_and_consolidated_save_relocate(self):
+        import shutil
+        import urllib.request
+        import export_engine
+        import publication_lifecycle
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            state_dir = base / "state-root"
+            repo = base / "repo"
+            (repo / ".creative").mkdir(parents=True)
+            create_mock_png(repo / "captures/mac.png", 2880, 1800)
+            cfg = self._consolidated_config()
+            cfg["archivePolicy"] = {"schema_version": 1, "mediaMode": "local"}
+            cfg_path = repo / ".creative/config.json"
+            cfg_path.write_text(json.dumps(cfg))
+
+            old_env = os.environ.get("CREATIVE_STATE_DIR")
+            os.environ["CREATIVE_STATE_DIR"] = str(state_dir)
+            try:
+                core = lifecycle.Lifecycle.from_configuration(repo, cfg_path)
+                run = core.start_run({"platform": "MAC_OS", "version": "1.0.0"})
+                attempt = core.start_attempt(run["id"], "render", "test")
+                work = core.work_path(attempt["id"])
+                (work / "inputs/captures").mkdir(parents=True)
+                (work / "inputs/captures/mac.png").write_bytes((repo / "captures/mac.png").read_bytes())
+                cap_in = core.register(attempt["id"], work / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+                create_mock_png(work / "out.png", 2880, 1800)
+                shot = core.register(attempt["id"], work / "out.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/mac_16_10/01-hero.png")
+                core.finish_attempt(attempt["id"], "succeeded")
+                cand = core.select(run["id"], [shot["id"]])
+                val = core.validate_candidate(cand["id"])
+                self.assertEqual(val["status"], "PASS", val["errors"])
+                d_app = core.approve_design(cand["id"], val["id"], "owner", "msg:design")
+                delivery = core.seal(cand["id"], val["id"], d_app["id"])
+
+                target = {"app_id": "111", "bundle_id": cfg["project"]["bundleId"], "version_id": "v-mac", "platform": "MAC_OS"}
+                plan = core.plan_publication(delivery["id"], remote_target=target, local_delivery=True)
+
+                # 1) Unexported workspace plan must be discoverable via list_publications()
+                listed = core.list_publications()
+                self.assertEqual(listed["source"], "workspace")
+                self.assertEqual([row["id"] for row in listed["publications"]], [plan["id"]])
+
+                # Export passing portable publication for observation target tampering check
+                core.approve_upload(plan["id"], "owner", "msg:upload")
+                raw_ev = b'{"status":"COMPLETE"}'
+                ev_sha = hashlib.sha256(raw_ev).hexdigest()
+                plan_sha = hashlib.sha256(lifecycle.canonical(plan)).hexdigest()
+                shot_id = plan["assets"][0]["artifact_id"]
+                now_iso = datetime.now(timezone.utc).isoformat()
+                for gate, facts in (
+                    ("upload", {"found": True, "source_checksum": plan["assets"][0]["source_checksum"]}),
+                    ("processing", {"processing_state": "COMPLETE"}),
+                    ("media", {"media_verified": True, "image_width": 2880, "image_height": 1800}),
+                ):
+                    core.record_observation(
+                        plan["id"],
+                        {
+                            "plan_sha256": plan_sha,
+                            "target": target,
+                            "artifact_id": shot_id,
+                            "remote_id": "remote-shot-1",
+                            "gate": gate,
+                            "source": "human-review" if gate == "media" else "asc-cli",
+                            "observed_at": now_iso,
+                            "evidence_reference": f"asc:{gate}:1",
+                            "evidence_sha256": ev_sha,
+                            "facts": facts,
+                        },
+                        raw_ev,
+                    )
+                core.export_publication(plan["id"], write=True)
+
+                # 2) Tamper exported observation target -> inspect_portable_publication must reject it
+                tampered_dir = base / "tampered-pub"
+                shutil.copytree(core.paths.publications / plan["id"], tampered_dir)
+                for obs_file in sorted((tampered_dir / "observations").glob("*.json")):
+                    doc = json.loads(obs_file.read_text())
+                    doc["target"] = {**doc["target"], "app_id": "999-foreign"}
+                    obs_file.write_bytes(lifecycle.canonical(doc))
+                inspected = publication_lifecycle.inspect_portable_publication(repo, tampered_dir)
+                self.assertNotEqual(inspected["status"], "PASS")
+                self.assertFalse(inspected["remote_verified"])
+                self.assertTrue(any("target differs from publication plan" in err for err in inspected["errors"]), inspected["errors"])
+
+                # 3) Studio POST /api/config on consolidated .creative/config.json with owned workspace succeeds
+                with export_engine.LocalServerContext(repo, cfg_path) as ctx:
+                    get_req = urllib.request.Request(f"http://127.0.0.1:{ctx.port}/api/config")
+                    with urllib.request.urlopen(get_req, timeout=5) as resp:
+                        etag = resp.headers["ETag"]
+                    save_req = urllib.request.Request(
+                        f"http://127.0.0.1:{ctx.port}/api/config",
+                        data=json.dumps({**cfg, "connectedTrack": True}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "If-Match": etag},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(save_req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+
+                # 4) Relocation planning with only workspaceRoot keeps consolidated releases/publications consistently
+                layers = configuration_layers.load(repo, cfg_path)
+                req_storage = {"workspaceRoot": str(base / "moved-ws")}
+                reloc_plan = configuration_layers.plan_storage_change(layers, req_storage)
+                reloc_target, _ = core._relocation_targets(req_storage, layers.config)
+                self.assertEqual(reloc_target.binding(), reloc_plan["target_binding"])
+                self.assertEqual(reloc_target.releases, repo / ".creative/releases")
+                self.assertEqual(reloc_target.publications, repo / ".creative/publications")
+            finally:
+                if old_env is None:
+                    os.environ.pop("CREATIVE_STATE_DIR", None)
+                else:
+                    os.environ["CREATIVE_STATE_DIR"] = old_env

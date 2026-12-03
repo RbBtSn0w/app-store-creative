@@ -285,6 +285,9 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
         for obs_path in sorted(obs_dir.glob('*.json')):
             obs = json.loads(_read_regular(obs_path))
             if obs.get('publication_id') == publication_id and obs.get('plan_sha256') == plan_hash:
+                if obs.get('target') != plan.get('target'):
+                    errors.append(f"Exported observation {obs.get('id') or obs_path.name} target differs from publication plan")
+                    continue
                 raw_obs.append(obs)
     superseded = {identity for item in raw_obs for identity in item.get('supersedes', [])}
     active = [o for o in raw_obs if o.get('id') not in superseded]
@@ -329,7 +332,7 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
 class PublicationOperations:
     def list_publications(self, limit=20, cursor=None):
         workspace_pub_dir = self.paths.workspace / 'records' / 'publications'
-        if workspace_pub_dir.is_dir() and list(workspace_pub_dir.glob('*.plan.json')):
+        if workspace_pub_dir.is_dir() and list(workspace_pub_dir.glob('*/plan.json')):
             selected, next_cursor = self._record_page('publications', limit, cursor, 'plan')
             rows = [{key: record[key] for key in ('id', 'created_at', 'delivery_id', 'target', 'archive_commit')}
                     for record in selected]

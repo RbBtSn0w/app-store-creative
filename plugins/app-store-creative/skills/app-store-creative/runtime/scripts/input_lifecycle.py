@@ -150,7 +150,9 @@ class InputOperations:
             raise ValueError('Current project configuration is missing')
         else:
             config = self.config
-        if StoragePaths.resolve(self.paths.project, config).binding() != self.paths.binding():
+        from configuration_layers import is_consolidated_config_path
+        consolidated = is_consolidated_config_path(self.paths.project, self.config_path)
+        if StoragePaths.resolve(self.paths.project, config, consolidated_layout=consolidated).binding() != self.paths.binding():
             raise ValueError('Live configuration storage changed; relocate explicitly')
         if config.get('project', {}).get('id') != self.config.get('project', {}).get('id'):
             raise ValueError('Live project identity changed')
