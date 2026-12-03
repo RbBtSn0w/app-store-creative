@@ -425,6 +425,16 @@ class Issue81And76ClosureTests(unittest.TestCase):
             self.assertEqual(batch_empty_sup["duplicate_count"], 1)
             self.assertEqual(batch_empty_sup["recorded_count"], 0)
 
+            # Unknown supersedes ID is reported as per-item error and does not abort following valid items
+            unknown_sup = {**pass_obs, "supersedes": ["0" * 32]}
+            batch_unknown_sup = store.record_observations_batch(plan["id"], {"observations": [unknown_sup, valid_upload]}, evidence)
+            self.assertFalse(batch_unknown_sup["all_succeeded"])
+            self.assertEqual(batch_unknown_sup["error_count"], 1)
+            self.assertEqual(batch_unknown_sup["duplicate_count"], 1)
+            self.assertEqual(batch_unknown_sup["results"][0]["status"], "error")
+            self.assertIn("Unknown superseded observation identity", batch_unknown_sup["results"][0]["error"])
+            self.assertEqual(batch_unknown_sup["results"][1]["status"], "duplicate")
+
             # 4) Subsequent export after upload approval + observations atomically updates handoff-summary.json
             store.approve_upload(plan["id"], "owner", "msg:upload-after")
             store.export_publication(plan["id"], write=True)

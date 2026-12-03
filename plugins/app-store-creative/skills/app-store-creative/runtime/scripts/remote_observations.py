@@ -239,7 +239,10 @@ class ObservationOperations:
                     or len(set(supersedes)) != len(supersedes)):
                 raise ValueError('Supersession requires unique observation identities')
             for identity in supersedes:
-                prior = self._read('remote-observations', identity)
+                try:
+                    prior = self._read('remote-observations', identity)
+                except FileNotFoundError as error:
+                    raise ValueError(f'Unknown superseded observation identity: {identity}') from error
                 if any(prior[key] != observation[key] for key in ('artifact_id', 'gate', 'plan_sha256')) or prior['publication_id'] != publication_id:
                     raise ValueError('Supersession crosses observation scope')
                 if datetime.fromisoformat(prior['observed_at']) > observed:
