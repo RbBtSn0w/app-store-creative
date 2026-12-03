@@ -17,7 +17,7 @@ from storage_paths import (
     STORAGE_DEFAULTS,
     StoragePaths,
 )
-from storage_git_policy import repository_for, git_environment
+from storage_git_policy import repository_for, git_environment, nearest_git_marker_root
 
 
 def discover_config_path(root, explicit=None) -> Path:
@@ -218,8 +218,11 @@ def load(root, config_path=None):
     project_bytes = _read_regular(project_path)
     local_bytes = _read_regular(local_path, optional=True)
     local_repo = None
+    local_repo_marker = None
     if local_bytes is not None:
         local_repo = verify_local_git_protection(local_path)
+        if local_repo is not None:
+            local_repo_marker = _identity(local_repo / '.git')
     project = _document(project_bytes)
     local = _document(local_bytes) if local_bytes is not None else None
     config, paths, sources = compose(root, project, local, consolidated_layout=consolidated)
@@ -228,7 +231,9 @@ def load(root, config_path=None):
             _read_regular(local_path, optional=True) != local_bytes):
         raise ValueError('Configuration layers changed while resolving')
     if local_bytes is not None:
-        if local_repo is not None:
+        if (local_repo is not None
+                and nearest_git_marker_root(local_path.parent) == local_repo
+                and _identity(local_repo / '.git') == local_repo_marker):
             verify_local_git_protection(local_path, repository=local_repo)
         else:
             verify_local_git_protection(local_path)

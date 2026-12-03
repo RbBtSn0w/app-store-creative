@@ -12,15 +12,20 @@ def git_environment():
     return environment
 
 
-def _has_git_marker(directory: Path) -> bool:
-    for candidate in (directory, *directory.parents):
+def nearest_git_marker_root(directory: Path) -> Path | None:
+    resolved = Path(directory).resolve()
+    for candidate in (resolved, *resolved.parents):
         marker = candidate / '.git'
         try:
             if marker.is_symlink() or marker.exists():
-                return True
+                return candidate
         except OSError:
-            return True
-    return False
+            return candidate
+    return None
+
+
+def _has_git_marker(directory: Path) -> bool:
+    return nearest_git_marker_root(directory) is not None
 
 
 def repository_for(path):

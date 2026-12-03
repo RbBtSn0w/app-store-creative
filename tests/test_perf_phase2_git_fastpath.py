@@ -56,3 +56,47 @@ class Phase2GitFastPathTests(unittest.TestCase):
             local_cfg.write_text(json.dumps({"schema_version": 1, "project_id": "demo", "storage": {"workspaceRoot": "w"}}))
             layers = configuration_layers.load(repo, repo / "creative.config.json")
             self.assertEqual(layers.sources["workspaceRoot"], "local")
+
+    def test_load_rediscovers_nested_git_repo_initialized_during_compose(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent_repo = Path(tmp).resolve()
+            sub = parent_repo / "subproject"
+            sub.mkdir()
+            subprocess.run(["git", "-C", str(parent_repo), "init", "-q"], check=True)
+            (parent_repo / ".gitignore").write_text("/subproject/creative.config.local.json\n")
+            cfg_path = sub / "creative.config.json"
+            local_path = sub / "creative.config.local.json"
+            cfg_path.write_text(json.dumps({"project": {"id": "demo"}, "cards": []}))
+            local_path.write_text(json.dumps({"schema_version": 1, "project_id": "demo", "storage": {"workspaceRoot": "w"}}))
+
+            original_compose = configuration_layers.compose
+            def compose_and_init_nested(*args, **kwargs):
+                subprocess.run(["git", "-C", str(sub), "init", "-q"], check=True)
+                subprocess.run(["git", "-C", str(sub), "add", "-f", "creative.config.local.json"], check=True)
+                return original_compose(*args, **kwargs)
+
+            with mock.patch.object(configuration_layers, "compose", side_effect=compose_and_init_nested):
+                with self.assertRaisesRegex(ValueError, "Host-local configuration is tracked by Git"):
+                    configuration_layers.load(sub, cfg_path)
+
+    def test_load_reuses_repository_once_when_git_marker_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            (repo / ".gitignore").write_text("/creative.config.local.json\n")
+            cfg_path = repo / "creative.config.json"
+            local_path = repo / "creative.config.local.json"
+            cfg_path.write_text(json.dumps({"project": {"id": "demo"}, "cards": []}))
+            local_path.write_text(json.dumps({"schema_version": 1, "project_id": "demo", "storage": {"workspaceRoot": "w"}}))
+
+            rev_parse_calls = 0
+            original_run = storage_git_policy.subprocess.run
+            def counting_run(cmd, *args, **kwargs):
+                nonlocal rev_parse_calls
+                if "rev-parse" in cmd:
+                    rev_parse_calls += 1
+                return original_run(cmd, *args, **kwargs)
+
+            with mock.patch.object(storage_git_policy.subprocess, "run", side_effect=counting_run):
+                configuration_layers.load(repo, cfg_path)
+            self.assertEqual(rev_parse_calls, 1)
