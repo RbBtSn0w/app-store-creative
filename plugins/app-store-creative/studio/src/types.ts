@@ -145,7 +145,7 @@ export function targetPlatform(target: TargetDevice): 'IOS' | 'MAC_OS' | 'ANDROI
 
 export function publishingPlatformForTarget(config: CreativeConfig | null, target: TargetDevice): string | undefined {
   const entries = Object.keys(config?.publishing?.platforms || {});
-  if (entries.length <= 1) return undefined;
+  if (!entries.length) return undefined;
   const plat = targetPlatform(target);
   return entries.some(key => key.toUpperCase() === plat) ? plat : undefined;
 }
@@ -279,7 +279,7 @@ export interface CreativeConfig {
     versionId?: string;
     platform?: 'IOS' | 'MAC_OS' | 'TV_OS' | 'VISION_OS';
     uploadMethod?: 'screenshot-sets' | 'asset-library';
-    platforms?: Partial<Record<'IOS' | 'MAC_OS' | 'TV_OS' | 'VISION_OS', PlatformPublishingConfig>>;
+    platforms?: Partial<Record<'IOS' | 'MAC_OS', PlatformPublishingConfig>>;
   };
   previewVideo?: {
     locales?: string[];

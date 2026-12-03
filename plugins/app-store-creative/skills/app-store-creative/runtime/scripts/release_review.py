@@ -84,8 +84,12 @@ def screenshot_plan(core, baseline_id, platform=None):
     manifest = json.loads((package / 'manifest.json').read_text())
     hashes = {entry['path'].removeprefix('recipe/inputs/'): entry['sha256'] for entry in manifest['recipe_inputs']}
     baseline_targets = delivery['target'].get('targets')
-    if baseline_targets is None and platforms_map:
-        _, baseline_targets, _, _ = resolve_platform_scope(previous, platform=resolved_platform)
+    if baseline_targets is None:
+        if platforms_map or (previous.get('publishing', {}) or {}).get('platforms'):
+            _, baseline_targets, _, _ = resolve_platform_scope(previous, platform=resolved_platform)
+        elif 'targets' in previous:
+            matched_prev = [t for t in previous['targets'] if target_platform(t) == resolved_platform]
+            baseline_targets = matched_prev or list(previous['targets'])
     before = placements(previous, lambda name: hashes.get(str(PurePosixPath(name.lstrip('/')))), targets=baseline_targets)
     cache = {}
 

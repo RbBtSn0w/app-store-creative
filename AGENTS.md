@@ -42,7 +42,7 @@ When modifying Studio components (`plugins/app-store-creative/studio/`):
   ```
 - **No Unused Locals**: `tsconfig.json` enforces `"noUnusedLocals": true`. Vitest alone will not catch unused destructuring variables; `npx tsc --noEmit` is required to guarantee clean CI builds.
 - **Synchronized Dist Bundle**: The built assets in `plugins/app-store-creative/skills/app-store-creative/runtime/studio/dist/` are tracked in version control and must remain in sync with the source code.
-- **Post-Commit Dist & Plugin Check**: `python3 .github/check_studio_dist.py` compares the working-tree Studio dist against `Git HEAD`, so run `python3 .github/check_studio_dist.py && python3 .github/validate_plugin.py` after committing (before pushing).
+- **Post-Commit Dist & Plugin Check**: `python3 .github/check_studio_dist.py` compares the working-tree Studio dist against `Git HEAD`. Return to the repository root first, then run `python3 .github/check_studio_dist.py && python3 .github/validate_plugin.py` after committing (before pushing).
 
 ---
 

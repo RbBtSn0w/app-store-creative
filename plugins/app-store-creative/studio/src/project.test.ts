@@ -161,9 +161,16 @@ describe('reviewed target and locale assignments', () => {
       targets: ['iphone_6_9', 'mac_16_10', 'google_play_phone'],
       publishing: { platforms: { IOS: { version: '1.0' }, MAC_OS: { version: '2.0' } } },
     };
+    const singleMap: CreativeConfig = {
+      ...config,
+      targets: ['iphone_6_9', 'mac_16_10'],
+      publishing: { platforms: { IOS: { version: '1.0' } } },
+    };
     expect(publishingPlatformForTarget(multi, 'iphone_6_9')).toBe('IOS');
     expect(publishingPlatformForTarget(multi, 'mac_16_10')).toBe('MAC_OS');
     expect(publishingPlatformForTarget(multi, 'google_play_phone')).toBeUndefined();
+    expect(publishingPlatformForTarget(singleMap, 'iphone_6_9')).toBe('IOS');
+    expect(publishingPlatformForTarget(singleMap, 'mac_16_10')).toBeUndefined();
     expect(publishingPlatformForTarget(config, 'iphone_6_9')).toBeUndefined();
   });
 });

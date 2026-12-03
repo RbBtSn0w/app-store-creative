@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CaptureCopy } from './CaptureCopy';
 import { OpeningStory } from './OpeningStory';
 import { CardView } from './components/CardView';
-import { CreativeConfig, TargetDevice, TARGET_DIMENSIONS, publishingPlatformForTarget, CardConfig, CardOffset } from './types';
+import { CreativeConfig, TargetDevice, TARGET_DIMENSIONS, publishingPlatformForTarget, targetPlatform, CardConfig, CardOffset } from './types';
 import { cardsForTarget, defaultCardLayout, localizedFields, resolveCard, updateVariant } from './project';
 import { releaseState } from './releaseState';
 import { ExportView } from './ExportView';
@@ -73,7 +73,7 @@ export const App: React.FC = () => {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [status, setStatus] = useState<{ running?: boolean; completed?: number; total?: number; configRevision?: string; inputErrors?: string[]; candidate_id?: string | null; run_id?: string;
-    scoped_export?: boolean; scope?: { targets?: string[]; locales?: string[] };
+    platform?: string | null; scoped_export?: boolean; scope?: { targets?: string[]; locales?: string[] };
     validation?: { status: string; errors: string[]; assets_count: number; assets: Record<string, unknown> } | null }>({});
   const [workspaceMode, setWorkspaceMode] = useState<'canvas' | 'lifecycle'>('canvas');
   const [canvasNarrowTab, setCanvasNarrowTab] = useState<'cards' | 'canvas' | 'inspector'>('canvas');
@@ -140,7 +140,7 @@ export const App: React.FC = () => {
   }, []);
   useEffect(() => {
     if (exporting || creating || !config) return;
-    if (Object.keys(config.publishing?.platforms || {}).length > 1) {
+    if (Object.keys(config.publishing?.platforms || {}).length >= 1) {
       setStatus({});
       void refreshStatus(publishingPlatformForTarget(config, target));
     }
@@ -238,7 +238,9 @@ export const App: React.FC = () => {
         ...(plat ? { platform: plat } : {}),
       }, revision.current, 30 * 60 * 1000);
       setStatus({ validation: body.validation, candidate_id: body.result?.candidate_id, run_id: body.result?.run_id,
-        scoped_export: scope === 'selected' });
+        platform: plat ?? targetPlatform(target),
+        scoped_export: scope === 'selected',
+        scope: scope === 'selected' ? { targets: [target], locales: [locale] } : undefined });
       if (!body.ok) throw new Error(body.result?.errors?.join('\n') || 'Export needs attention');
       setNotice(scope === 'selected' ? 'Selected set exported. Full release verification is shown separately.' : 'Full matrix exported. Review the verification result.');
     } catch (reason) { setError((reason as Error).message); }
@@ -287,8 +289,17 @@ export const App: React.FC = () => {
   const inherited = locale !== defaultLocale && (!Object.hasOwn(fields, 'headline') || (resolved?.layout !== 'pure_text' && !Object.hasOwn(fields, 'screenshot')));
   const errors = status.validation?.errors || [];
   const layoutErrors = visibleCards.some(card => !!layoutFindings[`${target}/${locale}/${card.id}`]);
-  const passed = !layoutErrors && !dirty && !busy && !error && status.configRevision === revision.current && status.validation?.status === 'PASS';
-  const scopedChecked = passed && status.scoped_export === true;
+  const activeTargetPlatform = targetPlatform(target);
+  const statusMatchesPlatform = !status.platform
+    || status.platform.toUpperCase() === activeTargetPlatform
+    || (!config.publishing?.platforms && activeTargetPlatform === 'ANDROID');
+  const passed = !layoutErrors && !dirty && !busy && !error && statusMatchesPlatform
+    && status.configRevision === revision.current && status.validation?.status === 'PASS';
+  const scopeTargets = status.scope?.targets;
+  const scopeLocales = status.scope?.locales;
+  const selectionInScope = (!scopeTargets || scopeTargets.includes(target))
+    && (!scopeLocales || scopeLocales.includes(locale));
+  const scopedChecked = passed && status.scoped_export === true && selectionInScope;
   const checked = passed && !status.scoped_export;
   const verified = checked && config.studio?.requireExportEvidence === true;
   const policyChecked = checked && !config.studio?.requireExportEvidence;

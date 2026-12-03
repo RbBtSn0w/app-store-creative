@@ -1460,7 +1460,66 @@ class CodeReviewRegressionTests(unittest.TestCase):
         self.assertEqual(full_ios["status"], "PASS", full_ios.get("validation"))
         latest_full = production_lifecycle.latest(self.root, cfg_path, platform="IOS")
         self.assertFalse(latest_full["scoped_export"])
+        self.assertEqual(latest_full["platform"], "IOS")
         self.assertNotIn("locales", latest_full.get("scope", {}))
+
+    def test_pr77_coderabbit_round4_regressions(self):
+        # 1. PRRT_kwDOTzg--86-uNMZ: use_v2 uses resolved platform appId when project.appStoreId is absent
+        ios_app_cfg = {
+            "project": {"id": "p-v2", "name": "P V2", "bundleId": "com.example.pv2", "defaultLocale": "en-US", "locales": ["en-US"]},
+            "targets": ["iphone_6_9"],
+            "publishing": {"platforms": {"IOS": {"appId": "777888", "version": "1.0", "targets": ["iphone_6_9"]}}},
+            "cards": [{"id": "hero", "headline": "Hi"}],
+            "experiments": {
+                "exp_v2": {
+                    "name": "Exp V2",
+                    "trafficProportion": 50,
+                    "platform": "IOS",
+                    "treatments": {"t1": {"name": "T1"}},
+                }
+            },
+        }
+        handoff = ppo_experiment.compile_ppo_handoff(self.root, ios_app_cfg, "exp_v2", "base-1", {"t1": "del-1"})
+        self.assertEqual(handoff["project"]["app_id"], "777888")
+        self.assertTrue(any("--v2 --app 777888 --platform IOS" in cmd for cmd in handoff["asc_execution_plan"]))
+
+        # 2. PRRT_kwDOTzg--86-uNMi: legacy mixed-target baseline without targets filters baseline_targets by platform
+        cap_ios = self.root / "cap_rr4.png"
+        cap_mac = self.root / "cap_mac_rr4.png"
+        create_mock_png(cap_ios, 1320, 2868)
+        create_mock_png(cap_mac, 2880, 1800)
+        mixed_cfg = {
+            "project": {"id": "app-rr4", "name": "RR4", "bundleId": "com.example.rr4", "defaultLocale": "en-US", "locales": ["en-US"]},
+            "targets": ["iphone_6_9", "mac_16_10"],
+            "cards": [
+                {"id": "ios_c", "headline": "iOS", "screenshot": "cap_rr4.png", "targets": ["iphone_6_9"]},
+                {"id": "mac_c", "headline": "Mac", "screenshot": "cap_mac_rr4.png", "targets": ["mac_16_10"]},
+            ],
+        }
+        del_dir = self.root / "del_rr4"
+        (del_dir / "evidence").mkdir(parents=True)
+        (del_dir / "evidence/reviewed-config.json").write_text(json.dumps(mixed_cfg), encoding="utf-8")
+        (del_dir / "manifest.json").write_text(json.dumps({
+            "recipe_inputs": [
+                {"path": "recipe/inputs/cap_rr4.png", "sha256": studio_contract.digest(cap_ios.read_bytes())},
+                {"path": "recipe/inputs/cap_mac_rr4.png", "sha256": studio_contract.digest(cap_mac.read_bytes())},
+            ]
+        }), encoding="utf-8")
+
+        class _FakeCore:
+            def __init__(self, project_root, cfg, del_root):
+                self.paths = mock.Mock(project=project_root)
+                self.config = cfg
+                self._del_root = del_root
+            def _read(self, kind, ident):
+                return {"id": ident, "project_id": "app-rr4", "target": {"platform": "IOS", "version": "1.0"}}
+            def delivery_path(self, delivery):
+                return self._del_root
+
+        plan = release_review.screenshot_plan(_FakeCore(self.root, mixed_cfg, del_dir), "del-rr4")
+        paths = {row["path"] for row in plan["assets"]}
+        self.assertEqual(paths, {"en-US/iphone_6_9/ios_c.png"})
+        self.assertFalse(any("Removed placement" in row["reasons"] for row in plan["assets"]))
 
 
 if __name__ == "__main__":

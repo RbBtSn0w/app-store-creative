@@ -310,6 +310,7 @@ def latest(root, config_path=None, platform=None):
     candidate, run = max(filtered, key=lambda item: item[0]['created_at'])
     entry = _candidate_status_entry(core, candidate, run, validations)
     result = {'candidate_id': entry['candidate_id'], 'run_id': entry['run_id'],
+              'platform': entry.get('platform'),
               'validation': entry['validation'], 'remote_verified': False,
               'scoped_export': entry['scoped_export']}
     if 'scope' in entry:

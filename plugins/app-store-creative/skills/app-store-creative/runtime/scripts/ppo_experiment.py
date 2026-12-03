@@ -375,7 +375,10 @@ def compile_ppo_handoff(
     asc_commands = []
     normalized_platform = platform.upper()
     v2_platforms = {"MAC_OS", "TV_OS", "VISION_OS"}
-    use_v2 = normalized_platform in v2_platforms or (normalized_platform == 'IOS' and str(project.get('appStoreId', '')).isdigit())
+    resolved_store_app_id = plat_cfg.get("appId") or publishing.get("appId") or project.get("appStoreId")
+    use_v2 = normalized_platform in v2_platforms or (
+        normalized_platform == "IOS" and str(resolved_store_app_id or "").isdigit()
+    )
     if use_v2:
         asc_commands.append(
             f"asc product-pages experiments create --v2 --app {shlex.quote(str(app_id))} --platform {normalized_platform} --name {shlex.quote(exp.name)} --traffic-proportion {int(exp.traffic_proportion)}"
