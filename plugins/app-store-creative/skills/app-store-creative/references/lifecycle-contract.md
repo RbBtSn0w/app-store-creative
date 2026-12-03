@@ -20,7 +20,13 @@ Allowed modes are `git`, `lfs`, and `external`. An external declaration addition
 requires a portable named `backend`, for example `team-media`; Git and LFS must
 not declare a backend. Backend access locations remain in protected host-local
 `mediaBackends`, not in the shared policy. The media budget remains in
-`artifactPolicy.mediaBudgetBytes`.
+`artifactPolicy.mediaBudgetBytes`, which requires integer `schema_version: 1`
+(omitting `schema_version` fails with `Unsupported artifact policy schema or fields`):
+
+```json
+{"artifactPolicy": {"schema_version": 1, "mediaBudgetBytes": 1073741824}}
+```
+
 This field must be explicitly declared as a nonnegative integer before producing
 the run that will be sealed. Omitting it remains valid for exploration, but formal
 sealing and independent package verification refuse the undeclared budget. The
@@ -49,19 +55,25 @@ Design approval snapshots the run's release target in addition to its candidate,
 
 ## ASC Handoff
 
-The target JSON declares `app_id`, `version_id`, and `platform`. Resolve actual resource identities with the official ASC plugin. A local file or intent never proves an upload.
+The target JSON declares `app_id`, `bundle_id`, `version_id`, and `platform`. Resolve actual resource identities with the official ASC plugin. `bundle_id` is required and must match `project.bundleId` in the sealed configuration (`Remote target requires explicit bundle_id`). A local file or intent never proves an upload.
+
+```json
+{"app_id": "123456789", "bundle_id": "com.example.app", "version_id": "<version-uuid>", "platform": "MAC_OS"}
+```
 
 Target fields must be nonblank strings and the remote platform must match the sealed delivery. The same check applies when creating Git/external plans and when consuming them for upload approval, handoff export, or external preparation. These local checks do not establish that an ASC version belongs to an app or corresponds to the release version; the official executor must resolve those live relationships.
 
 Local and external delivery paths compare revision, project, target, and parent revision with the sealed manifest. External planning checks the independently hydrated package; later consumption reads the manifest from the bound Git commit, verifies its hash, then checks the same delivery identity. Changing the local delivery record cannot relabel an external archive as another project or target. These checks do not repair altered records.
 
 ```sh
-python3 <runtime-root>/scripts/app_store_creative.py publication plan --repo <repo> --delivery-id <delivery-id> --archive-commit <full-sha> --archive-remote <remote-name> --target <target.json>
+python3 <runtime-root>/scripts/app_store_creative.py publication plan --repo <repo> --delivery-id <delivery-id> --archive-commit <full-sha> [--archive-remote <remote-name>] --target <target.json>
 python3 <runtime-root>/scripts/app_store_creative.py approval record-upload --repo <repo> --publication-id <publication-id> --actor <human> --authorization-reference <human-message-reference> --confirm APPROVE
 python3 <runtime-root>/scripts/app_store_creative.py publication export --repo <repo> --id <publication-id> --confirm
 python3 <runtime-root>/scripts/app_store_creative.py publication observe --repo <repo> --id <publication-id> --observation <bound-observation.json> --evidence <executor-evidence-file>
 python3 <runtime-root>/scripts/app_store_creative.py publication status --repo <repo> --id <publication-id>
 ```
+
+For `git`-mode archives on a locally committed, not-yet-pushed branch, omit `--archive-remote`: `publication plan` verifies the commit via an independent `--no-local` clone of the local repository (`source_scope: "local-repository"`). Supply `--archive-remote <remote-name>` only after pushing the commit to that remote (required for `lfs`-mode archives and for remote-availability proof); passing `--archive-remote` for an unpushed commit fails independent retrieval.
 
 The normalized observation must bind plan hash, target, artifact and remote resource identities, gate, source, time, evidence reference, and facts. Do not fabricate observations from upload logs or infer poster readiness from a selected time code. The current runtime consumes normalized evidence; ASC response normalization is not yet a complete automatic adapter. Report that integration gap when it matters.
 

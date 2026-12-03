@@ -91,7 +91,7 @@ creative archive --repo "$CREATIVE_REPO" verify-git --commit "$CREATIVE_ARCHIVE_
 
 ## 发布交接与远端验收
 
-ASC 负责解析真实 app、version、platform 和远端资源；Creative 不持有其认证或实现其写入 API。目标 JSON 包含 `app_id`、`version_id`、`platform`。
+ASC 负责解析真实 app、version、platform 和远端资源；Creative 不持有其认证或实现其写入 API。目标 JSON 包含 `app_id`、`bundle_id`、`version_id`、`platform`。
 
 ```sh
 creative publication --repo "$CREATIVE_REPO" plan --delivery-id "$CREATIVE_DELIVERY_ID" --archive-commit "$CREATIVE_ARCHIVE_COMMIT" --archive-remote "$CREATIVE_ARCHIVE_REMOTE" --target "$CREATIVE_ASC_TARGET_JSON"
@@ -195,7 +195,7 @@ archive externalize --delivery-id <id> --backend <name> --backend-root <absolute
 
 ### 外部归档发布计划与 ASC 文件准备
 
-publication plan-external --external-archive-id <id> --archive-commit <full-commit> --archive-path <repository-relative-bundle> --archive-remote <configured-remote> --backend-root <absolute-root> --target <target.json>绑定已经登记的外部归档、可信descriptor哈希、准确Git提交及独立取回证明。目标必须明确app_id、version_id及platform。资产路径相对于hydrated-package，不是假定Git元数据目录存在媒体。上传批准和发布状态共用外部归档身份及提交检查；缺失远端观察仍为UNKNOWN。
+publication plan-external --external-archive-id <id> --archive-commit <full-commit> --archive-path <repository-relative-bundle> --archive-remote <configured-remote> --backend-root <absolute-root> --target <target.json>绑定已经登记的外部归档、可信descriptor哈希、准确Git提交及独立取回证明。目标必须明确app_id、bundle_id、version_id及platform。资产路径相对于hydrated-package，不是假定Git元数据目录存在媒体。上传批准和发布状态共用外部归档身份及提交检查；缺失远端观察仍为UNKNOWN。
 
 上传批准绑定该计划后，publication prepare-external --id <publication-id> --backend-root <absolute-root> --destination <new-directory> --confirm PREPARE重新从指定提交和外部准确版本完整取回，生成ASC执行方可使用的实际文件路径及计划哈希。目标必须不存在，不覆盖已有文件。返回值是本机执行交接，包含本机文件路径，不应作为便携发布计划提交Git。该操作不上传，官方ASC插件仍负责远端执行与独立结果观察。生产持久后端、实际ASC执行和两个真实产品验收仍未完成。
 

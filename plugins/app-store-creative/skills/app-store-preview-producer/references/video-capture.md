@@ -45,8 +45,13 @@ the caller then performs the app-specific journey using its approved UI tools.
 It rechecks window ownership and never falls back to the desktop or another app.
 It never launches or quits an application. Existing outputs and receipts are
 preserved. On failure no success receipt is written; retain partial takes for
-diagnosis and retry with a new filename. The adjacent `.receipt.json` records
+diagnosis and retry with a new filename. The receipt binds
 window selection, recorder source hash, media probe, and output hash.
+
+### Concurrency and Non-Interactive Drivers
+
+- **Do not run `screencapture` while ScreenCaptureKit recording is active**: macOS renders a purple ScreenCaptureKit indicator pill in the menu bar and active window chrome while recording, which gets baked into concurrent static screenshots. Execute static screenshot capture and video recording sequentially.
+- **Pass `-nostdin` to `ffmpeg` in non-interactive drivers**: when invoking `ffmpeg` from Swift capture drivers, UI-test runners, or background commands attached to a tty, pass `-nostdin` (or bind stdin to `/dev/null`) so `ffmpeg` does not suspend on tty input (`SIGTTIN`).
 
 ## Source timeline and production receipt
 

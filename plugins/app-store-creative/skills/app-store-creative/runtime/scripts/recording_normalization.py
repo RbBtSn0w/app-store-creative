@@ -20,10 +20,10 @@ def normalize(plan, native, output, tools):
         return json.loads(result.stdout)
     native_probe = probe(native)
     validate_native_recording_probe(plan, native_probe)
-    command = [tools.paths['ffmpeg'], '-v', 'error', '-n', '-i', str(native),
+    command = [tools.paths['ffmpeg'], '-nostdin', '-v', 'error', '-n', '-i', str(native),
         '-map', '0:v:0', '-an', '-vf', 'fps=' + str(plan['fps']), '-t', str(plan['duration']),
         '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-fps_mode', 'cfr', str(output)]
-    subprocess.run(command, check=True, capture_output=True, timeout=plan['duration'] + 120)
+    subprocess.run(command, check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=plan['duration'] + 120)
     result_probe = probe(output)
     validate_recording_probe(plan, result_probe)
     tools.verify()

@@ -875,12 +875,17 @@ def verify_git_archive(root, commit, archive_path, expected_sha256, remote=None)
             raise ValueError('Archive retrieval remote transport is unsupported')
     with tempfile.TemporaryDirectory(prefix='creative-archive-retrieval-') as directory:
         checkout = Path(directory).resolve() / 'checkout'
-        def run(arguments):
+        def run(arguments, failure_message='Independent Git archive retrieval failed'):
             result = commands.run([git, '-c', 'core.hooksPath=/dev/null', *arguments])
             if result.returncode:
-                raise ValueError('Independent Git archive retrieval failed')
+                raise ValueError(failure_message)
         run(['clone', '--no-local', '--no-checkout', '--', source, str(checkout)])
-        run(['-C', str(checkout), 'checkout', '--detach', commit])
+        checkout_error = (
+            f"Independent Git archive retrieval failed: commit {commit} is not available on remote '{remote}'; "
+            'push the commit or omit --archive-remote for local Git verification'
+            if remote is not None else 'Independent Git archive retrieval failed'
+        )
+        run(['-C', str(checkout), 'checkout', '--detach', commit], checkout_error)
         package = checkout / relative
         if package.resolve() != package or not package.is_dir():
             raise ValueError('Retrieved archive location is missing or symlinked')
