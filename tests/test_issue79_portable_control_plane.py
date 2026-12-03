@@ -478,3 +478,169 @@ class Issue79PortableControlPlaneTests(unittest.TestCase):
                     os.environ.pop("CREATIVE_STATE_DIR", None)
                 else:
                     os.environ["CREATIVE_STATE_DIR"] = old_env
+
+    def test_symlinked_config_rejected_future_observation_rejected_and_named_archive_repo_resolved(self):
+        import shutil
+        import publication_lifecycle
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            # 1) Symlinked config rejection (both default discovery and explicit config path)
+            target_dir = base / "external-target"
+            target_dir.mkdir()
+            (target_dir / "creative.config.json").write_text(json.dumps(self._consolidated_config()))
+            (target_dir / "creative.config.local.json").write_text(
+                json.dumps({"schema_version": 1, "project_id": "keytales", "storage": {"workspaceRoot": "ext-ws"}})
+            )
+            sym_repo = base / "sym-repo"
+            sym_repo.mkdir()
+            sym_cfg = sym_repo / "creative.config.json"
+            sym_cfg.symlink_to(target_dir / "creative.config.json")
+            self.assertEqual(configuration_layers.discover_config_path(sym_repo), sym_cfg)
+            self.assertEqual(configuration_layers.discover_config_path(sym_repo, "creative.config.json"), sym_cfg)
+            with self.assertRaisesRegex(ValueError, "regular file without symlinks"):
+                configuration_layers.load(sym_repo, sym_cfg)
+            with self.assertRaisesRegex(ValueError, "regular file without symlinks"):
+                lifecycle.Lifecycle.from_configuration(sym_repo)
+
+            # Consolidated symlink also rejected without falling back
+            con_repo = base / "con-sym-repo"
+            (con_repo / ".creative").mkdir(parents=True)
+            (con_repo / ".creative/config.json").symlink_to(target_dir / "creative.config.json")
+            self.assertFalse(configuration_layers.is_consolidated_config_path(con_repo, con_repo / ".creative/config.json"))
+            with self.assertRaisesRegex(ValueError, "regular file without symlinks"):
+                lifecycle.Lifecycle.from_configuration(con_repo)
+
+            # 2) & 3) Future-dated portable observation rejection + named archive_repository fallback
+            repo = base / "prod-repo"
+            archive_wt = base / "archive-wt"
+            repo.mkdir()
+            archive_wt.mkdir()
+            (repo / ".creative").mkdir()
+            create_mock_png(repo / "captures/mac.png", 2880, 1800)
+            cfg = self._consolidated_config()
+            (repo / ".creative/config.json").write_text(json.dumps(cfg))
+            (repo / ".gitignore").write_text("/.creative/config.local.json\n")
+
+            self._git(repo, "init", "-b", "main")
+            self._git(repo, "config", "user.name", "Test")
+            self._git(repo, "config", "user.email", "test@example.invalid")
+            self._git(repo, "add", ".creative/config.json", "captures/mac.png", ".gitignore")
+            self._git(repo, "commit", "-m", "init repo")
+
+            self._git(archive_wt, "init", "-b", "main")
+            self._git(archive_wt, "config", "user.name", "Test")
+            self._git(archive_wt, "config", "user.email", "test@example.invalid")
+
+            local_cfg_path = repo / ".creative/config.local.json"
+            local_cfg = {
+                "schema_version": 1,
+                "project_id": "keytales",
+                "storage": {},
+                "archiveRepositories": {"pub_store": {"root": str(archive_wt)}},
+            }
+            local_cfg_path.write_text(json.dumps(local_cfg))
+
+            old_env = os.environ.get("CREATIVE_STATE_DIR")
+            state_dir = base / "state-named"
+            os.environ["CREATIVE_STATE_DIR"] = str(state_dir)
+            try:
+                core = lifecycle.Lifecycle.from_configuration(repo)
+                run = core.start_run({"platform": "MAC_OS", "version": "1.0.0"})
+                attempt = core.start_attempt(run["id"], "render", "test")
+                work = core.work_path(attempt["id"])
+                (work / "inputs/captures").mkdir(parents=True)
+                (work / "inputs/captures/mac.png").write_bytes((repo / "captures/mac.png").read_bytes())
+                cap_in = core.register(attempt["id"], work / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+                create_mock_png(work / "out.png", 2880, 1800)
+                shot = core.register(attempt["id"], work / "out.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/mac_16_10/01-hero.png")
+                core.finish_attempt(attempt["id"], "succeeded")
+                cand = core.select(run["id"], [shot["id"]])
+                val = core.validate_candidate(cand["id"])
+                self.assertEqual(val["status"], "PASS", val["errors"])
+                d_app = core.approve_design(cand["id"], val["id"], "owner", "msg:design")
+                delivery = core.seal(cand["id"], val["id"], d_app["id"])
+
+                # Copy sealed delivery into the named archive worktree and commit it there (NOT in main repo)
+                rel_pkg = Path(delivery["local_path"]).relative_to(core.paths.releases)
+                archive_rel = Path("archives") / rel_pkg
+                dest_pkg = archive_wt / archive_rel
+                dest_pkg.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(delivery["local_path"], dest_pkg)
+                self._git(archive_wt, "add", str(archive_rel))
+                self._git(archive_wt, "commit", "-m", "commit sealed archive in named repo")
+                archive_commit = self._git(archive_wt, "rev-parse", "HEAD")
+
+                target = {"app_id": "111", "bundle_id": cfg["project"]["bundleId"], "version_id": "v-mac", "platform": "MAC_OS"}
+                plan = core.plan_publication(
+                    delivery["id"],
+                    archive_commit=archive_commit,
+                    remote_target=target,
+                    archive_repository="pub_store",
+                    archive_path=archive_rel.as_posix(),
+                )
+                core.approve_upload(plan["id"], "owner", "msg:upload")
+                raw_ev = b'{"status":"COMPLETE"}'
+                ev_sha = hashlib.sha256(raw_ev).hexdigest()
+                plan_sha = hashlib.sha256(lifecycle.canonical(plan)).hexdigest()
+                shot_id = plan["assets"][0]["artifact_id"]
+                now_iso = datetime.now(timezone.utc).isoformat()
+                for gate, facts in (
+                    ("upload", {"found": True, "source_checksum": plan["assets"][0]["source_checksum"]}),
+                    ("processing", {"processing_state": "COMPLETE"}),
+                    ("media", {"media_verified": True, "image_width": 2880, "image_height": 1800}),
+                ):
+                    core.record_observation(
+                        plan["id"],
+                        {
+                            "plan_sha256": plan_sha,
+                            "target": target,
+                            "artifact_id": shot_id,
+                            "remote_id": "remote-shot-1",
+                            "gate": gate,
+                            "source": "human-review" if gate == "media" else "asc-cli",
+                            "observed_at": now_iso,
+                            "evidence_reference": f"asc:{gate}:1",
+                            "evidence_sha256": ev_sha,
+                            "facts": facts,
+                        },
+                        raw_ev,
+                    )
+                core.export_publication(plan["id"], write=True)
+
+                # Reject future-dated and naive exported observations
+                future_dir = base / "future-pub"
+                shutil.copytree(core.paths.publications / plan["id"], future_dir)
+                for obs_file in sorted((future_dir / "observations").glob("*.json")):
+                    doc = json.loads(obs_file.read_text())
+                    doc["observed_at"] = "2099-01-01T00:00:00+00:00"
+                    obs_file.write_bytes(lifecycle.canonical(doc))
+                future_inspected = publication_lifecycle.inspect_portable_publication(archive_wt, future_dir, max_age_seconds=1)
+                self.assertNotEqual(future_inspected["status"], "PASS")
+                self.assertFalse(future_inspected["remote_verified"])
+                self.assertTrue(any("not in the future" in err for err in future_inspected["errors"]), future_inspected["errors"])
+
+                # Portable status fallback with fresh CREATIVE_STATE_DIR resolves named archive_repository
+                os.environ["CREATIVE_STATE_DIR"] = str(base / "clean-named-state")
+                clean_core = lifecycle.Lifecycle.from_configuration(repo)
+                fallback_status = clean_core.publication_status(plan["id"])
+                self.assertEqual(fallback_status["source_mode"], "portable-publication")
+                self.assertTrue(fallback_status["content_verified"], fallback_status)
+                self.assertTrue(fallback_status["archive_commit_present"], fallback_status)
+                self.assertEqual(fallback_status["status"], "PASS", fallback_status)
+
+                # Missing archiveRepositories entry fails closed instead of reading project root
+                local_cfg["archiveRepositories"] = {}
+                local_cfg_path.write_text(json.dumps(local_cfg))
+                missing_core = lifecycle.Lifecycle.from_configuration(repo)
+                missing_status = missing_core.publication_status(plan["id"])
+                self.assertFalse(missing_status["content_verified"])
+                self.assertNotEqual(missing_status["status"], "PASS")
+                self.assertTrue(
+                    any("Named archive repository has no host-local access configuration" in err for err in missing_status["errors"]),
+                    missing_status["errors"],
+                )
+            finally:
+                if old_env is None:
+                    os.environ.pop("CREATIVE_STATE_DIR", None)
+                else:
+                    os.environ["CREATIVE_STATE_DIR"] = old_env

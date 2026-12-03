@@ -45,7 +45,7 @@ class Lifecycle(DeliveryOperations, PublicationOperations, RetentionOperations, 
         from archive_policy import resolve as resolve_archive_policy
         self.archive_policy = resolve_archive_policy(config)
         from configuration_layers import discover_config_path, is_consolidated_config_path
-        resolved_cfg = Path(config_path).resolve() if config_path is not None else discover_config_path(root)
+        resolved_cfg = discover_config_path(root, config_path)
         consolidated = is_consolidated_config_path(root, resolved_cfg)
         self.paths = StoragePaths.resolve(root, config, consolidated_layout=consolidated)
         self.config = json.loads(canonical(config))

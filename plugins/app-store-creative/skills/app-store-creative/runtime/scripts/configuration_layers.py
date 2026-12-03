@@ -25,15 +25,17 @@ def discover_config_path(root, explicit=None) -> Path:
     root = Path(root).resolve()
     if explicit is not None:
         path = Path(explicit)
-        return (path if path.is_absolute() else root / path).resolve()
+        return path if path.is_absolute() else root / path
     consolidated = root / CONSOLIDATED_CONFIG_RELPATH
     legacy = root / LEGACY_CONFIG_RELPATH
-    if consolidated.exists() and legacy.exists():
+    has_consolidated = consolidated.is_symlink() or consolidated.exists()
+    has_legacy = legacy.is_symlink() or legacy.exists()
+    if has_consolidated and has_legacy:
         raise ValueError(
             f'Conflicting project configurations found at {CONSOLIDATED_CONFIG_RELPATH} and {LEGACY_CONFIG_RELPATH}; '
             'remove one or pass --config explicitly'
         )
-    if consolidated.exists():
+    if has_consolidated:
         return consolidated
     return legacy
 
@@ -42,11 +44,13 @@ def is_consolidated_config_path(root, config_path) -> bool:
     if config_path is None:
         return False
     resolved_root = Path(root).resolve()
-    resolved_cfg = Path(config_path)
-    if not resolved_cfg.is_absolute():
-        resolved_cfg = resolved_root / resolved_cfg
+    cfg = Path(config_path)
+    if not cfg.is_absolute():
+        cfg = resolved_root / cfg
     try:
-        return resolved_cfg.resolve() == (resolved_root / CONSOLIDATED_CONFIG_RELPATH).resolve()
+        if cfg.is_symlink() or cfg.parent.is_symlink():
+            return False
+        return cfg.resolve() == (resolved_root / CONSOLIDATED_CONFIG_RELPATH).resolve()
     except OSError:
         return False
 

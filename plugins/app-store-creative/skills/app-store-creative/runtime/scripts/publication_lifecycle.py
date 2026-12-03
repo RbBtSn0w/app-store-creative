@@ -205,8 +205,9 @@ def committed_archive(root, package, commit, manifest, archive_path=None):
     return relative
 
 
-def inspect_portable_publication(project_root, publication_dir, *, max_age_seconds=86400):
+def inspect_portable_publication(project_root, publication_dir, *, max_age_seconds=86400, archive_root_error: str | None = None):
     """Inspect a committed portable publication directory without requiring the producer workspace."""
+    from datetime import datetime, timedelta, timezone
     from configuration_layers import _read_regular
     from delivery_lifecycle import relative_name, verify_archive
     from record_primitives import canonical
@@ -227,42 +228,45 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
 
     # Verify content anchored on manifest_sha256 in the checked-out repository tree.
     archive_rel = relative_name(plan.get('archive_path') or '')
-    archive_path = (root / archive_rel).resolve()
-    if archive_path.is_symlink() or not archive_path.is_relative_to(root):
-        raise ValueError('Portable publication archive path escapes repository root')
-
     media_mode = (plan.get('archive_policy') or {}).get('mediaMode') or (plan.get('retrieval_proof') or {}).get('media_mode')
     content_verified = False
     descriptor_verified = False
     errors = []
-    if media_mode == 'external':
-        descriptor_file = archive_path / 'external.json'
-        manifest_file = archive_path / 'archive' / 'manifest.json'
-        if descriptor_file.is_file() and manifest_file.is_file():
-            desc_sha = hashlib.sha256(_read_regular(descriptor_file)).hexdigest()
-            man_sha = hashlib.sha256(_read_regular(manifest_file)).hexdigest()
-            if desc_sha == plan.get('descriptor_sha256') and man_sha == plan.get('manifest_sha256'):
-                descriptor_verified = True
-            else:
-                errors.append('Committed external descriptor or manifest differs from plan')
-        else:
-            errors.append('Committed external descriptor is missing')
-    else:
-        if (archive_path / 'manifest.json').is_file():
-            try:
-                verify_archive(archive_path, plan.get('manifest_sha256'))
-                content_verified = True
-            except (ValueError, OSError) as err:
-                errors.append(str(err))
-        else:
-            errors.append('Committed release archive manifest is missing')
-
     archive_commit = plan.get('archive_commit')
     archive_commit_present = False
-    if isinstance(archive_commit, str) and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', archive_commit):
-        cat = subprocess.run(['git', '-C', str(root), 'cat-file', '-e', f'{archive_commit}^{{commit}}'],
-                             capture_output=True)
-        archive_commit_present = (cat.returncode == 0)
+    if archive_root_error is not None:
+        errors.append(archive_root_error)
+    else:
+        archive_path = (root / archive_rel).resolve()
+        if archive_path.is_symlink() or not archive_path.is_relative_to(root):
+            raise ValueError('Portable publication archive path escapes repository root')
+
+        if media_mode == 'external':
+            descriptor_file = archive_path / 'external.json'
+            manifest_file = archive_path / 'archive' / 'manifest.json'
+            if descriptor_file.is_file() and manifest_file.is_file():
+                desc_sha = hashlib.sha256(_read_regular(descriptor_file)).hexdigest()
+                man_sha = hashlib.sha256(_read_regular(manifest_file)).hexdigest()
+                if desc_sha == plan.get('descriptor_sha256') and man_sha == plan.get('manifest_sha256'):
+                    descriptor_verified = True
+                else:
+                    errors.append('Committed external descriptor or manifest differs from plan')
+            else:
+                errors.append('Committed external descriptor is missing')
+        else:
+            if (archive_path / 'manifest.json').is_file():
+                try:
+                    verify_archive(archive_path, plan.get('manifest_sha256'))
+                    content_verified = True
+                except (ValueError, OSError) as err:
+                    errors.append(str(err))
+            else:
+                errors.append('Committed release archive manifest is missing')
+
+        if isinstance(archive_commit, str) and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', archive_commit):
+            cat = subprocess.run(['git', '-C', str(root), 'cat-file', '-e', f'{archive_commit}^{{commit}}'],
+                                 capture_output=True)
+            archive_commit_present = (cat.returncode == 0)
 
     # Check exported sanitized upload approvals.
     approvals = []
@@ -281,12 +285,27 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
     # Reduce exported observations.
     raw_obs = []
     obs_dir = pub_dir / 'observations'
+    cutoff_future = datetime.now(timezone.utc) + timedelta(minutes=5)
     if obs_dir.is_dir():
         for obs_path in sorted(obs_dir.glob('*.json')):
             obs = json.loads(_read_regular(obs_path))
             if obs.get('publication_id') == publication_id and obs.get('plan_sha256') == plan_hash:
                 if obs.get('target') != plan.get('target'):
                     errors.append(f"Exported observation {obs.get('id') or obs_path.name} target differs from publication plan")
+                    continue
+                observed_at = obs.get('observed_at')
+                if not isinstance(observed_at, str):
+                    errors.append(f"Exported observation {obs.get('id') or obs_path.name} has invalid observed_at")
+                    continue
+                try:
+                    observed_dt = datetime.fromisoformat(observed_at)
+                except ValueError:
+                    errors.append(f"Exported observation {obs.get('id') or obs_path.name} has invalid observed_at")
+                    continue
+                if observed_dt.tzinfo is None or observed_dt > cutoff_future:
+                    errors.append(
+                        f"Exported observation {obs.get('id') or obs_path.name} observed_at must be timezone-aware and not in the future"
+                    )
                     continue
                 raw_obs.append(obs)
     superseded = {identity for item in raw_obs for identity in item.get('supersedes', [])}

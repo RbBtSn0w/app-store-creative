@@ -386,9 +386,28 @@ class ObservationOperations:
             plan = self._read('publications', publication_id, 'plan')
         except FileNotFoundError:
             portable_dir = self.paths.publications / publication_id
-            if (portable_dir / 'plan.json').is_file():
+            plan_file = portable_dir / 'plan.json'
+            if plan_file.is_file():
+                import json
+                from configuration_layers import _read_regular
                 from publication_lifecycle import inspect_portable_publication
-                return inspect_portable_publication(self.paths.project, portable_dir, max_age_seconds=max_age_seconds)
+                archive_root = self.paths.project
+                archive_root_error = None
+                try:
+                    exported_plan = json.loads(_read_regular(plan_file))
+                except (ValueError, OSError):
+                    exported_plan = None
+                if isinstance(exported_plan, dict) and exported_plan.get('archive_repository') is not None:
+                    try:
+                        archive_root = self._archive_repository(exported_plan['archive_repository'])
+                    except (ValueError, OSError) as err:
+                        archive_root_error = str(err)
+                return inspect_portable_publication(
+                    archive_root,
+                    portable_dir,
+                    max_age_seconds=max_age_seconds,
+                    archive_root_error=archive_root_error,
+                )
             return {'publication_id': publication_id, 'delivery_id': None, 'status': 'FAIL',
                     'remote_verified': False, 'remote_write': False, 'gates': [],
                     'evidence_custody': {'records': [], 'versions': [],
