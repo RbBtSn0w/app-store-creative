@@ -18,15 +18,22 @@ LEGACY_CONFIG_RELPATH = 'creative.config.json'
 
 def external_state_root(project_root) -> Path:
     """Resolve an isolated per-worktree external runtime state root outside the repository."""
-    repo_hash = hashlib.sha256(str(Path(project_root).resolve()).encode('utf-8')).hexdigest()[:16]
+    repo_root = Path(project_root).resolve()
+    repo_hash = hashlib.sha256(str(repo_root).encode('utf-8')).hexdigest()[:16]
     override = os.environ.get('CREATIVE_STATE_DIR', '').strip()
     if override:
-        base = Path(override).expanduser().resolve()
+        raw_base = Path(override).expanduser()
+        if not raw_base.is_absolute():
+            raise ValueError('CREATIVE_STATE_DIR must be an explicit absolute path')
+        base = raw_base.resolve()
     elif sys.platform == 'darwin':
         base = (Path.home() / 'Library' / 'Caches' / 'app-store-creative').resolve()
     else:
         base = (Path.home() / '.cache' / 'app-store-creative').resolve()
-    return base / repo_hash
+    candidate = base / repo_hash
+    if base.is_relative_to(repo_root) or overlaps(candidate, repo_root):
+        raise ValueError('External state root must be outside the repository checkout')
+    return candidate
 
 
 def effective_storage_defaults(project_root, *, consolidated_layout: bool = False) -> dict[str, str]:

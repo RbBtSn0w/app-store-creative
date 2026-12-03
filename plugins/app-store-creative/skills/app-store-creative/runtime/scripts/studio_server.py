@@ -940,17 +940,20 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
 def make_handler(root, config, config_bytes=None, asset_bytes=None):
     """Bind immutable server identity without mutating a global handler class."""
+    cfg = Path(config)
+    if cfg.is_symlink() or cfg.parent.is_symlink():
+        raise ValueError('Configuration must be a regular file without symlinks')
     return type('ProjectStudioHandler', (StudioRequestHandler,), {
-        'repo_root': root.resolve(), 'config_path': config.resolve(),
+        'repo_root': root.resolve(), 'config_path': cfg.resolve(),
         'config_bytes': config_bytes, 'asset_bytes': asset_bytes or {}, 'job': {'running': False},
     })
 
 
 def run_studio_server(port: int = 3100, repo_root: Optional[Path] = None, config_path: Optional[Path] = None):
     """Run Studio HTTP server synchronously with SO_REUSEADDR enabled."""
-    from configuration_layers import discover_config_path
+    from configuration_layers import resolve_regular_config_path
     repo = (repo_root or Path.cwd()).resolve()
-    cfg = config_path if config_path is not None else discover_config_path(repo)
+    cfg = resolve_regular_config_path(repo, config_path)
     handler = make_handler(repo, cfg)
 
     ThreadingHTTPServer.allow_reuse_address = True

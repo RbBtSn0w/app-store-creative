@@ -153,7 +153,9 @@ def run(args):
             exp = experiments[exp_id]
             treatment_plans = {}
             for t_id in exp.treatments:
-                derived = ppo_experiment.derive_treatment_config(base_config, exp_id, t_id)
+                derived = ppo_experiment.derive_treatment_config(
+                    base_config, exp_id, t_id, repo_root=root, consolidated_layout=consolidated
+                )
                 treatment_plans[t_id] = {
                     "name": exp.treatments[t_id].name,
                     "theme": derived.get("theme", {}),
@@ -231,7 +233,9 @@ def run(args):
                 plan['provenance']['assessment_sha256'] = result_record['assessment_sha256']
                 plan['provenance']['selected_delivery'] = result_record['selected_delivery']
                 plan['provenance']['measured_scope'] = measured_scope
-                derived = ppo_experiment.derive_treatment_config(base_config, exp_id, variant)
+                derived = ppo_experiment.derive_treatment_config(
+                    base_config, exp_id, variant, repo_root=root, consolidated_layout=consolidated
+                )
                 plan['screenshot_order'] = [card['id'] for card in derived['cards']]
                 production_root, cfg_path = ppo_assessment.reproduction_project(
                     root, base_config, result_record, derived, args.execute,
@@ -244,7 +248,9 @@ def run(args):
                 if not measured_scope:
                     import tempfile
                     production_root = root
-                    derived = ppo_experiment.derive_treatment_config(base_config, exp_id, variant)
+                    derived = ppo_experiment.derive_treatment_config(
+                        base_config, exp_id, variant, repo_root=root, consolidated_layout=consolidated
+                    )
                     with tempfile.NamedTemporaryFile(mode="w", prefix="ppo-reproduce-", suffix=".json",
                                                      dir=root, encoding="utf-8", delete=False) as config_file:
                         json.dump(derived, config_file, indent=2, ensure_ascii=False)

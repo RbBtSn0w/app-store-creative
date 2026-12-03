@@ -343,33 +343,51 @@ def reduce_observation_supersession(observations):
                 break
         valid_edges[oid] = list(raw_supersedes) if edge_ok else []
 
-    state = {}  # 0/absent=unvisited, 1=visiting, 2=visited
+    index_counter = 0
+    indices = {}
+    lowlink = {}
+    on_stack = set()
+    scc_stack = []
     cyclic_nodes = set()
     for start in obs_by_id:
-        if state.get(start):
+        if start in indices:
             continue
-        stack = [(start, iter(valid_edges.get(start, [])))]
-        path = [start]
-        path_index = {start: 0}
-        state[start] = 1
-        while stack:
-            node, children = stack[-1]
+        call_stack = [(start, iter(valid_edges.get(start, [])))]
+        indices[start] = lowlink[start] = index_counter
+        index_counter += 1
+        scc_stack.append(start)
+        on_stack.add(start)
+        while call_stack:
+            node, children = call_stack[-1]
             try:
                 nxt = next(children)
             except StopIteration:
-                stack.pop()
-                path.pop()
-                path_index.pop(node, None)
-                state[node] = 2
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[node] < lowlink[parent]:
+                        lowlink[parent] = lowlink[node]
+                if lowlink[node] == indices[node]:
+                    component = []
+                    while True:
+                        member = scc_stack.pop()
+                        on_stack.remove(member)
+                        component.append(member)
+                        if member == node:
+                            break
+                    if len(component) > 1 or node in valid_edges.get(node, ()):
+                        cyclic_nodes.update(component)
                 continue
-            nxt_state = state.get(nxt, 0)
-            if nxt_state == 0:
-                state[nxt] = 1
-                path_index[nxt] = len(path)
-                path.append(nxt)
-                stack.append((nxt, iter(valid_edges.get(nxt, []))))
-            elif nxt_state == 1:
-                cyclic_nodes.update(path[path_index[nxt]:])
+            if nxt not in obs_by_id:
+                continue
+            if nxt not in indices:
+                indices[nxt] = lowlink[nxt] = index_counter
+                index_counter += 1
+                scc_stack.append(nxt)
+                on_stack.add(nxt)
+                call_stack.append((nxt, iter(valid_edges.get(nxt, []))))
+            elif nxt in on_stack and indices[nxt] < lowlink[node]:
+                lowlink[node] = indices[nxt]
     for cid in sorted(cyclic_nodes):
         errors.append(f'Exported observation {cid} supersession contains a cycle')
 
@@ -576,7 +594,7 @@ class ObservationOperations:
         except FileNotFoundError:
             portable_dir = self.paths.publications / publication_id
             plan_file = portable_dir / 'plan.json'
-            if plan_file.is_file():
+            if plan_file.is_file() or plan_file.is_symlink():
                 import json
                 from configuration_layers import _read_regular
                 from publication_lifecycle import inspect_portable_publication
@@ -584,19 +602,20 @@ class ObservationOperations:
                 archive_root_error = None
                 try:
                     exported_plan = json.loads(_read_regular(plan_file))
+                    if isinstance(exported_plan, dict) and exported_plan.get('archive_repository') is not None:
+                        try:
+                            archive_root = self._archive_repository(exported_plan['archive_repository'])
+                        except (ValueError, OSError) as err:
+                            archive_root_error = str(err)
+                    return inspect_portable_publication(
+                        archive_root,
+                        portable_dir,
+                        max_age_seconds=max_age_seconds,
+                        archive_root_error=archive_root_error,
+                        expected_publication_id=publication_id,
+                    )
                 except (ValueError, OSError):
-                    exported_plan = None
-                if isinstance(exported_plan, dict) and exported_plan.get('archive_repository') is not None:
-                    try:
-                        archive_root = self._archive_repository(exported_plan['archive_repository'])
-                    except (ValueError, OSError) as err:
-                        archive_root_error = str(err)
-                return inspect_portable_publication(
-                    archive_root,
-                    portable_dir,
-                    max_age_seconds=max_age_seconds,
-                    archive_root_error=archive_root_error,
-                )
+                    pass
             return {'publication_id': publication_id, 'delivery_id': None, 'status': 'FAIL',
                     'remote_verified': False, 'remote_write': False, 'gates': [],
                     'evidence_custody': {'records': [], 'versions': [],

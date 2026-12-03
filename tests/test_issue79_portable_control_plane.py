@@ -1199,3 +1199,253 @@ class Issue79PortableControlPlaneTests(unittest.TestCase):
                     os.environ.pop("CREATIVE_STATE_DIR", None)
                 else:
                     os.environ["CREATIVE_STATE_DIR"] = old_env
+
+    def test_tarjan_scc_target_binding_state_dir_and_ppo_consolidated_boundaries(self):
+        import shutil
+        from datetime import timedelta
+        import ppo_experiment
+        import publication_lifecycle
+        import remote_observations
+        import studio_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo = base / "repo"
+            repo.mkdir()
+            (repo / ".creative").mkdir()
+            (repo / "captures").mkdir()
+            create_mock_png(repo / "captures/mac.png", 2880, 1800)
+
+            cfg = self._consolidated_config()
+            cfg["archivePolicy"] = {"schema_version": 1, "mediaMode": "git"}
+            cfg["experiments"] = {
+                "exp_one": {
+                    "name": "Exp One",
+                    "trafficProportion": 50,
+                    "platform": "MAC_OS",
+                    "treatments": {
+                        "treat_a": {"name": "Treatment A", "cardOverrides": {"01-hero": {"headline": "Alt"}}}
+                    },
+                }
+            }
+            (repo / ".creative/config.json").write_text(json.dumps(cfg, indent=2))
+            (repo / ".gitignore").write_text("/.creative/config.local.json\n")
+
+            self._git(repo, "init", "-b", "main")
+            self._git(repo, "config", "user.name", "Test")
+            self._git(repo, "config", "user.email", "test@example.invalid")
+            self._git(repo, "add", ".creative/config.json", "captures/mac.png", ".gitignore")
+            self._git(repo, "commit", "-m", "init repo")
+
+            old_env = os.environ.get("CREATIVE_STATE_DIR")
+            try:
+                # 8) CREATIVE_STATE_DIR must be absolute and outside repository checkout
+                os.environ["CREATIVE_STATE_DIR"] = "relative-state"
+                with self.assertRaisesRegex(ValueError, "explicit absolute path"):
+                    storage_paths.external_state_root(repo)
+                os.environ["CREATIVE_STATE_DIR"] = str(repo / ".creative/state")
+                with self.assertRaisesRegex(ValueError, "outside the repository"):
+                    storage_paths.external_state_root(repo)
+
+                state_root = base / "state"
+                os.environ["CREATIVE_STATE_DIR"] = str(state_root)
+
+                # 11) derive_treatment_config with consolidated_layout keeps state outside repo
+                derived = ppo_experiment.derive_treatment_config(
+                    cfg, "exp_one", "treat_a", repo_root=repo, consolidated_layout=True
+                )
+                self.assertTrue(Path(derived["storage"]["workspaceRoot"]).is_relative_to(state_root))
+                self.assertEqual(derived["storage"]["releaseRoot"], ".creative/releases")
+                self.assertEqual(derived["storage"]["publicationRoot"], ".creative/publications")
+
+                # 9) is_consolidated_config_path rejects legacy alias when .creative/config.json symlinks to legacy
+                alias_repo = base / "alias-repo"
+                (alias_repo / ".creative").mkdir(parents=True)
+                legacy_cfg = alias_repo / "creative.config.json"
+                legacy_cfg.write_text(json.dumps(cfg))
+                (alias_repo / ".creative/config.json").symlink_to(legacy_cfg)
+                self.assertFalse(configuration_layers.is_consolidated_config_path(alias_repo, "creative.config.json"))
+
+                # 10) studio_server rejects symlinked config directly in make_handler & run_studio_server
+                with self.assertRaisesRegex(ValueError, "regular file without symlinks"):
+                    studio_server.make_handler(alias_repo, alias_repo / ".creative/config.json")
+                with self.assertRaisesRegex(ValueError, "regular file without symlinks"):
+                    studio_server.run_studio_server(port=0, repo_root=alias_repo, config_path=Path(".creative/config.json"))
+
+                core = lifecycle.Lifecycle.from_configuration(repo)
+                run = core.start_run({"platform": "MAC_OS", "version": "1.0.0"})
+                attempt = core.start_attempt(run["id"], "render", "test")
+                work = core.work_path(attempt["id"])
+                (work / "inputs/captures").mkdir(parents=True)
+                (work / "inputs/captures/mac.png").write_bytes((repo / "captures/mac.png").read_bytes())
+                cap_in = core.register(attempt["id"], work / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+                create_mock_png(work / "out.png", 2880, 1800)
+                shot = core.register(attempt["id"], work / "out.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/mac_16_10/01-hero.png")
+                core.finish_attempt(attempt["id"], "succeeded")
+                cand = core.select(run["id"], [shot["id"]])
+                val = core.validate_candidate(cand["id"])
+                d_app = core.approve_design(cand["id"], val["id"], "owner", "msg:design")
+                delivery = core.seal(cand["id"], val["id"], d_app["id"])
+
+                archive_rel = Path(delivery["local_path"]).relative_to(repo)
+                self._git(repo, "add", archive_rel.as_posix())
+                self._git(repo, "commit", "-m", "commit sealed archive")
+                archive_commit = self._git(repo, "rev-parse", "HEAD")
+
+                target = {"app_id": "111", "bundle_id": cfg["project"]["bundleId"], "version_id": "v-mac", "platform": "MAC_OS"}
+                plan = core.plan_publication(delivery["id"], archive_commit=archive_commit, remote_target=target)
+                core.approve_upload(plan["id"], "owner", "msg:upload")
+                raw_ev = b'{"status":"COMPLETE"}'
+                ev_sha = hashlib.sha256(raw_ev).hexdigest()
+                plan_sha = hashlib.sha256(lifecycle.canonical(plan)).hexdigest()
+                shot_id = plan["assets"][0]["artifact_id"]
+                t1 = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+                for gate, facts in (
+                    ("upload", {"found": True, "source_checksum": plan["assets"][0]["source_checksum"]}),
+                    ("processing", {"processing_state": "COMPLETE"}),
+                    ("media", {"media_verified": True, "image_width": 2880, "image_height": 1800}),
+                ):
+                    core.record_observation(
+                        plan["id"],
+                        {
+                            "plan_sha256": plan_sha,
+                            "target": target,
+                            "artifact_id": shot_id,
+                            "remote_id": "remote-shot-1",
+                            "gate": gate,
+                            "source": "human-review" if gate == "media" else "asc-cli",
+                            "observed_at": t1,
+                            "evidence_reference": f"asc:{gate}:1",
+                            "evidence_sha256": ev_sha,
+                            "facts": facts,
+                        },
+                        raw_ev,
+                    )
+                core.export_publication(plan["id"], write=True)
+
+                # 3) Non-local (git) portable checkout reports content_verified=True but retrieval_verified=False
+                git_res = publication_lifecycle.inspect_portable_publication(repo, core.paths.publications / plan["id"])
+                self.assertEqual(git_res["status"], "PASS", git_res)
+                self.assertTrue(git_res["content_verified"])
+                self.assertFalse(git_res["retrieval_verified"])
+
+                # 1) Missing manifest_sha256 in portable plan.json fails content check
+                no_sha_dir = base / "no-sha-pub"
+                shutil.copytree(core.paths.publications / plan["id"], no_sha_dir)
+                no_sha_plan = json.loads((no_sha_dir / "plan.json").read_text())
+                no_sha_plan.pop("manifest_sha256", None)
+                (no_sha_dir / "plan.json").write_bytes(lifecycle.canonical(no_sha_plan))
+                no_sha_res = publication_lifecycle.inspect_portable_publication(repo, no_sha_dir)
+                self.assertFalse(no_sha_res["content_verified"])
+                self.assertEqual(no_sha_res["status"], "FAIL")
+
+                # 2) Tampered portable target (wrong bundle_id / platform) rejected by check_remote_target
+                bad_tgt_dir = base / "bad-target-pub"
+                shutil.copytree(core.paths.publications / plan["id"], bad_tgt_dir)
+                bad_tgt_plan = json.loads((bad_tgt_dir / "plan.json").read_text())
+                bad_tgt_plan["target"]["bundle_id"] = "com.example.wrong"
+                (bad_tgt_dir / "plan.json").write_bytes(lifecycle.canonical(bad_tgt_plan))
+                bad_tgt_res = publication_lifecycle.inspect_portable_publication(repo, bad_tgt_dir)
+                self.assertFalse(bad_tgt_res["content_verified"])
+                self.assertEqual(bad_tgt_res["status"], "FAIL")
+
+                # 5) Symlinked observation file inside portable dir is reported in errors -> FAIL (not unhandled raise)
+                sym_obs_dir = base / "sym-obs-pub"
+                shutil.copytree(core.paths.publications / plan["id"], sym_obs_dir)
+                first_obs = next((sym_obs_dir / "observations").glob("*.json"))
+                moved_obs = sym_obs_dir / "moved.json"
+                first_obs.rename(moved_obs)
+                first_obs.symlink_to(moved_obs)
+                sym_obs_res = publication_lifecycle.inspect_portable_publication(repo, sym_obs_dir)
+                self.assertEqual(sym_obs_res["status"], "FAIL")
+                self.assertTrue(any("Exported observation" in err for err in sym_obs_res["errors"]), sym_obs_res["errors"])
+
+                # 4) Tarjan SCC catches overlapping cycle C -> [B, D] alongside A <-> B regardless of visit order
+                base_obs = [
+                    {
+                        "id": "b_node",
+                        "artifact_id": shot_id,
+                        "gate": "processing",
+                        "plan_sha256": plan_sha,
+                        "publication_id": plan["id"],
+                        "observed_at": t1,
+                        "facts": {"processing_state": "COMPLETE"},
+                        "supersedes": ["a_node"],
+                    },
+                    {
+                        "id": "a_node",
+                        "artifact_id": shot_id,
+                        "gate": "processing",
+                        "plan_sha256": plan_sha,
+                        "publication_id": plan["id"],
+                        "observed_at": t1,
+                        "facts": {"processing_state": "COMPLETE"},
+                        "supersedes": ["b_node", "c_node"],
+                    },
+                    {
+                        "id": "c_node",
+                        "artifact_id": shot_id,
+                        "gate": "processing",
+                        "plan_sha256": plan_sha,
+                        "publication_id": plan["id"],
+                        "observed_at": t1,
+                        "facts": {"processing_state": "COMPLETE"},
+                        "supersedes": ["b_node", "d_fail"],
+                    },
+                    {
+                        "id": "d_fail",
+                        "artifact_id": shot_id,
+                        "gate": "processing",
+                        "plan_sha256": plan_sha,
+                        "publication_id": plan["id"],
+                        "observed_at": t1,
+                        "facts": {"processing_state": "FAILED"},
+                        "supersedes": [],
+                    },
+                ]
+                active_nodes, scc_errors = remote_observations.reduce_observation_supersession(base_obs)
+                self.assertIn("d_fail", [item["id"] for item in active_nodes])
+                for cyclic_id in ("a_node", "b_node", "c_node"):
+                    self.assertTrue(any(cyclic_id in err and "cycle" in err for err in scc_errors), scc_errors)
+
+                # 10b) CLI publication inspect --path <symlink> rejects symlink instead of resolving it away
+                sym_pub_link = repo / ".creative/publications/symlink_pub"
+                sym_pub_link.symlink_to(core.paths.publications / plan["id"])
+                cli_sym = subprocess.run(
+                    [sys.executable, str(CLI), "publication", "inspect", "--repo", str(repo), "--path", ".creative/publications/symlink_pub"],
+                    capture_output=True, text=True, env={**os.environ, "CREATIVE_STATE_DIR": str(state_root)},
+                )
+                self.assertNotEqual(cli_sym.returncode, 0)
+                self.assertIn("symlink", cli_sym.stderr.lower())
+                sym_pub_link.unlink()
+
+                # 6) & 7) Portable fallback checks plan id == dir name & truncated JSON gracefully; list_publications skips bad rows
+                clean_state = base / "clean-fallback-state"
+                os.environ["CREATIVE_STATE_DIR"] = str(clean_state)
+                clean_core = lifecycle.Lifecycle.from_configuration(repo)
+                bad_id = "f" * 32
+                bad_dir = repo / ".creative/publications" / bad_id
+                shutil.copytree(core.paths.publications / plan["id"], bad_dir)
+                # Keep original plan["id"] inside bad_dir/plan.json -> id mismatch
+                mismatch_status = clean_core.publication_status(bad_id)
+                self.assertEqual(mismatch_status["status"], "FAIL")
+
+                # Truncated plan.json in portable fallback returns structured FAIL
+                (bad_dir / "plan.json").write_text("{truncated")
+                trunc_status = clean_core.publication_status(bad_id)
+                self.assertEqual(trunc_status["status"], "FAIL")
+
+                # Mismatched id or invalid created_at rows skipped cleanly by list_publications()
+                bad_ts_dir = repo / ".creative/publications" / ("e" * 32)
+                shutil.copytree(core.paths.publications / plan["id"], bad_ts_dir)
+                bad_ts_plan = json.loads((bad_ts_dir / "plan.json").read_text())
+                bad_ts_plan["id"] = "e" * 32
+                bad_ts_plan["created_at"] = 12345
+                (bad_ts_dir / "plan.json").write_bytes(lifecycle.canonical(bad_ts_plan))
+                listed = clean_core.list_publications()
+                self.assertEqual([row["id"] for row in listed["publications"]], [plan["id"]])
+            finally:
+                if old_env is None:
+                    os.environ.pop("CREATIVE_STATE_DIR", None)
+                else:
+                    os.environ["CREATIVE_STATE_DIR"] = old_env

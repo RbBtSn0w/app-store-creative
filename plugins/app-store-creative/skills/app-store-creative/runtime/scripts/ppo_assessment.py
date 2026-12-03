@@ -375,7 +375,12 @@ def reproduction_project(root, config, result, derived, execute, *, consolidated
     if recipe['project'].get('defaultLocale', 'en-US') not in scope['locales']:
         recipe['project']['defaultLocale'] = scope['locales'][0]
     recipe['storage'] = {'releaseRoot': str(paths.releases), 'publicationRoot': str(paths.publications)}
-    project_root = StoragePaths.resolve(root, derived, consolidated_layout=consolidated_layout).workspace / 'ppo-reproductions' / checksum(result)
+    if (consolidated_layout and not (base_config.get('storage') or {}).get('workspaceRoot')
+            and not Path(str(derived.get('storage', {}).get('workspaceRoot', ''))).is_absolute()):
+        ws_root = StoragePaths.resolve(root, base_config, consolidated_layout=True).workspace
+    else:
+        ws_root = StoragePaths.resolve(root, derived, consolidated_layout=consolidated_layout).workspace
+    project_root = ws_root / 'ppo-reproductions' / checksum(result)
     cfg = project_root / 'creative.config.json'
     if project_root.resolve() != project_root:
         raise ValueError('Symlinked reproduction project')

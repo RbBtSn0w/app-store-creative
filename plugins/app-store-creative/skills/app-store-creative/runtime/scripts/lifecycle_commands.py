@@ -388,7 +388,8 @@ def execute(args):
                                 local(args.backend_root), args.expected_sha256)
     if args.command == 'publication' and args.action == 'inspect':
         from publication_lifecycle import inspect_portable_publication
-        return inspect_portable_publication(root, local(args.path), max_age_seconds=args.max_age_seconds)
+        pub_path = args.path if args.path.is_absolute() else root / args.path
+        return inspect_portable_publication(root, pub_path, max_age_seconds=args.max_age_seconds)
     from configuration_layers import discover_config_path
     if args.command == 'archive' and args.action == 'externalize':
         cfg_path = local(args.config) if args.config is not None else discover_config_path(root)

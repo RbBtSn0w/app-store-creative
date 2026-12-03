@@ -55,10 +55,12 @@ def is_consolidated_config_path(root, config_path) -> bool:
     cfg = Path(config_path)
     if not cfg.is_absolute():
         cfg = resolved_root / cfg
+    consolidated = resolved_root / CONSOLIDATED_CONFIG_RELPATH
     try:
-        if cfg.is_symlink() or cfg.parent.is_symlink():
+        if (cfg.is_symlink() or cfg.parent.is_symlink()
+                or consolidated.is_symlink() or consolidated.parent.is_symlink()):
             return False
-        return cfg.resolve() == (resolved_root / CONSOLIDATED_CONFIG_RELPATH).resolve()
+        return cfg.resolve() == consolidated.resolve()
     except OSError:
         return False
 

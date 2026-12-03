@@ -86,6 +86,8 @@ Projects can consolidate tracked control-plane files under `.creative/` (`/.crea
 
 When `.creative/config.json` is active and no explicit `storage.workspaceRoot` is configured, ephemeral runtime state (`objects/`, `records/`, `work/`, `.cache/`) defaults outside the repository under `CREATIVE_STATE_DIR/<repo-hash>` (or the OS cache directory `~/Library/Caches/app-store-creative/<repo-hash>` on macOS), keyed by resolved worktree path so concurrent worktrees stay isolated and `rm -rf` of external caches never deletes tracked control-plane files.
 
+`publication inspect` resolves committed archives only from the `archive_path` recorded in `plan.json`, not by searching for `manifest_sha256`. Keep existing committed releases and publications at their recorded paths; apply `.creative/` only to new deliveries unless relocating an existing archive with a newly planned and approved publication.
+
 ## Retention and Recovery
 
 Inspect inventory and plan maintenance before mutation. Unknown files remain report-only; candidate/approval/delivery/publication, incident, and lease dependencies protect objects. Quarantine, restore, and purge are distinct operations. Do not delete custom roots, Git history, or remote media caches.

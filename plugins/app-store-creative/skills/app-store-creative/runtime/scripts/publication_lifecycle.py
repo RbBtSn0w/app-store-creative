@@ -205,7 +205,7 @@ def committed_archive(root, package, commit, manifest, archive_path=None):
     return relative
 
 
-def inspect_portable_publication(project_root, publication_dir, *, max_age_seconds=86400, archive_root_error: str | None = None):
+def inspect_portable_publication(project_root, publication_dir, *, max_age_seconds=86400, archive_root_error: str | None = None, expected_publication_id: str | None = None):
     """Inspect a committed portable publication directory without requiring the producer workspace."""
     from datetime import datetime, timezone
     from configuration_layers import _read_regular
@@ -235,10 +235,14 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
     publication_id = plan.get('id')
     if not isinstance(publication_id, str) or not publication_id:
         raise ValueError('Portable publication plan requires an id')
+    if expected_publication_id is not None and publication_id != expected_publication_id:
+        raise ValueError('Portable publication plan id differs from requested publication')
 
     # Verify content anchored on manifest_sha256 in the checked-out repository tree.
     archive_rel = relative_name(plan.get('archive_path') or '')
     media_mode = (plan.get('archive_policy') or {}).get('mediaMode') or (plan.get('retrieval_proof') or {}).get('media_mode')
+    expected_manifest_sha = plan.get('manifest_sha256')
+    valid_manifest_sha = isinstance(expected_manifest_sha, str) and bool(re.fullmatch('[0-9a-f]{64}', expected_manifest_sha))
     content_verified = False
     descriptor_verified = False
     errors = []
@@ -257,15 +261,20 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
         if archive_path != raw_archive_path or not archive_path.is_relative_to(root):
             raise ValueError('Portable publication archive path escapes repository root')
 
-        if media_mode == 'external':
+        if not valid_manifest_sha:
+            errors.append('Portable publication plan requires a valid manifest_sha256')
+        elif media_mode == 'external':
+            expected_desc_sha = plan.get('descriptor_sha256')
             descriptor_file = archive_path / 'external.json'
             manifest_file = archive_path / 'archive' / 'manifest.json'
             recipe_file = archive_path / 'archive' / 'recipe' / 'config.json'
-            if descriptor_file.is_file() and manifest_file.is_file():
+            if not isinstance(expected_desc_sha, str) or not re.fullmatch('[0-9a-f]{64}', expected_desc_sha):
+                errors.append('Portable external publication plan requires a valid descriptor_sha256')
+            elif descriptor_file.is_file() and manifest_file.is_file():
                 try:
                     desc_sha = hashlib.sha256(_read_regular(descriptor_file)).hexdigest()
                     man_sha = hashlib.sha256(_read_regular(manifest_file)).hexdigest()
-                    if desc_sha != plan.get('descriptor_sha256') or man_sha != plan.get('manifest_sha256'):
+                    if desc_sha != expected_desc_sha or man_sha != expected_manifest_sha:
                         errors.append('Committed external descriptor or manifest differs from plan')
                     else:
                         manifest = json.loads(_read_regular(manifest_file))
@@ -276,6 +285,7 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
                             errors.append('Committed external recipe differs from sealed archive')
                         else:
                             recipe_cfg = json.loads(_read_regular(recipe_file))
+                            check_remote_target(plan.get('target'), manifest, recipe_cfg)
                             expected_assets = publication_assets(manifest, recipe_cfg, target=plan.get('target'))
                             actual_assets = plan.get('assets')
                             if (not isinstance(actual_assets, list)
@@ -295,9 +305,10 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
         else:
             if (archive_path / 'manifest.json').is_file():
                 try:
-                    verify_archive(archive_path, plan.get('manifest_sha256'))
+                    verify_archive(archive_path, expected_manifest_sha)
                     manifest = json.loads(_read_regular(archive_path / 'manifest.json'))
                     recipe_cfg = json.loads(_read_regular(archive_path / 'recipe' / 'config.json'))
+                    check_remote_target(plan.get('target'), manifest, recipe_cfg)
                     rel_prefix = archive_rel + '/' if archive_rel and not archive_rel.endswith('/') else archive_rel
                     expected_assets = publication_assets(manifest, recipe_cfg, archive_path, rel_prefix, plan.get('target'))
                     if plan.get('assets') != expected_assets:
@@ -321,11 +332,11 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
         raise ValueError('Portable publication approvals directory cannot be symlinked')
     if approvals_dir.is_dir():
         for app_path in sorted(approvals_dir.glob('*.json')):
-            raw_bytes = _read_regular(app_path)
             try:
+                raw_bytes = _read_regular(app_path)
                 item = json.loads(raw_bytes)
                 approvals.append(validate_exported_approval(app_path.stem, item, plan, plan_hash))
-            except ValueError as err:
+            except (ValueError, OSError) as err:
                 errors.append(f'Exported approval {app_path.name}: {err}')
 
     # Validate exported observations against the shared contract and reduce supersession as a strict DAG.
@@ -336,14 +347,14 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
     now_utc = datetime.now(timezone.utc)
     if obs_dir.is_dir():
         for obs_path in sorted(obs_dir.glob('*.json')):
-            raw_bytes = _read_regular(obs_path)
             try:
+                raw_bytes = _read_regular(obs_path)
                 obs = json.loads(raw_bytes)
                 validated, _ = validate_exported_observation(
                     obs_path.stem, obs, plan, plan_hash, now_utc=now_utc
                 )
                 valid_obs.append(validated)
-            except ValueError as err:
+            except (ValueError, OSError) as err:
                 errors.append(f'Exported observation {obs_path.name}: {err}')
 
     active, sup_errors = reduce_observation_supersession(valid_obs)
@@ -374,7 +385,7 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
         'archive_verified': content_verified,
         'content_verified': content_verified,
         'descriptor_verified': descriptor_verified if media_mode == 'external' else None,
-        'retrieval_verified': content_verified,
+        'retrieval_verified': content_verified if media_mode == 'local' else False,
         'archive_commit': archive_commit,
         'archive_commit_present': archive_commit_present,
         'upload_approval': 'approved' if approved else 'pending',
@@ -390,6 +401,7 @@ class PublicationOperations:
     def list_publications(self, limit=20, cursor=None):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('Record list limit must be an integer between 1 and 100')
+        from datetime import datetime
         from record_primitives import safe_id
 
         by_id = {}
@@ -408,16 +420,19 @@ class PublicationOperations:
                 try:
                     data = json.loads(_read_regular(plan_file))
                     pid = data.get('id') if isinstance(data, dict) else None
-                    if isinstance(pid, str) and pid and pid not in by_id:
+                    created_at = data.get('created_at') if isinstance(data, dict) else None
+                    if (isinstance(pid, str) and pid == plan_file.parent.name and safe_id(pid) == pid
+                            and isinstance(created_at, str) and datetime.fromisoformat(created_at)
+                            and pid not in by_id):
                         by_id[pid] = {
                             'id': pid,
-                            'created_at': data.get('created_at'),
+                            'created_at': created_at,
                             'delivery_id': data.get('delivery_id'),
                             'target': data.get('target'),
                             'archive_commit': data.get('archive_commit'),
                             'source': 'portable-publication',
                         }
-                except (ValueError, OSError):
+                except (ValueError, OSError, TypeError):
                     continue
         rows = list(by_id.values())
         rows.sort(key=lambda row: (row.get('created_at') or '', row['id']), reverse=True)
