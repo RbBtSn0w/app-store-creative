@@ -11,8 +11,44 @@ from pathlib import Path
 import stat
 import subprocess
 from record_primitives import canonical
-from storage_paths import StoragePaths, STORAGE_DEFAULTS
+from storage_paths import (
+    CONSOLIDATED_CONFIG_RELPATH,
+    LEGACY_CONFIG_RELPATH,
+    STORAGE_DEFAULTS,
+    StoragePaths,
+)
 from storage_git_policy import repository_for, git_environment
+
+
+def discover_config_path(root, explicit=None) -> Path:
+    """Resolve explicit config, else `.creative/config.json`, else `creative.config.json`; reject dual-config ambiguity."""
+    root = Path(root).resolve()
+    if explicit is not None:
+        path = Path(explicit)
+        return (path if path.is_absolute() else root / path).resolve()
+    consolidated = root / CONSOLIDATED_CONFIG_RELPATH
+    legacy = root / LEGACY_CONFIG_RELPATH
+    if consolidated.exists() and legacy.exists():
+        raise ValueError(
+            f'Conflicting project configurations found at {CONSOLIDATED_CONFIG_RELPATH} and {LEGACY_CONFIG_RELPATH}; '
+            'remove one or pass --config explicitly'
+        )
+    if consolidated.exists():
+        return consolidated
+    return legacy
+
+
+def is_consolidated_config_path(root, config_path) -> bool:
+    if config_path is None:
+        return False
+    resolved_root = Path(root).resolve()
+    resolved_cfg = Path(config_path)
+    if not resolved_cfg.is_absolute():
+        resolved_cfg = resolved_root / resolved_cfg
+    try:
+        return resolved_cfg.resolve() == (resolved_root / CONSOLIDATED_CONFIG_RELPATH).resolve()
+    except OSError:
+        return False
 
 
 def local_path_for(project_path):
@@ -78,7 +114,7 @@ def verify_local_git_protection(path):
         raise ValueError('Local configuration Git ignore protection could not be verified')
 
 
-def compose(root, project, local=None):
+def compose(root, project, local=None, *, consolidated_layout=False):
     from project_identity import require_project_identity
     require_project_identity(project)
     from archive_policy import resolve as resolve_archive_policy
@@ -124,7 +160,7 @@ def compose(root, project, local=None):
     config = json.loads(canonical(project))
     if overrides:
         config['storage'] = {**shared, **overrides}
-    paths = StoragePaths.resolve(root, config)
+    paths = StoragePaths.resolve(root, config, consolidated_layout=consolidated_layout)
     sources = {key: ('local' if key in overrides else 'project' if key in shared else
                      'derived' if key == 'objectRoot' else 'default') for key in STORAGE_DEFAULTS}
     return config, paths, sources
@@ -157,11 +193,10 @@ class ConfigurationLayers:
     local_identity: dict | None
 
 
-def load(root, config_path):
+def load(root, config_path=None):
     root = Path(root).resolve()
-    project_path = Path(config_path)
-    if not project_path.is_absolute():
-        project_path = root / project_path
+    project_path = discover_config_path(root, config_path)
+    consolidated = is_consolidated_config_path(root, project_path)
     local_path = local_path_for(project_path)
     project_identity = _identity(project_path); local_identity = _identity(local_path)
     project_bytes = _read_regular(project_path)
@@ -170,7 +205,7 @@ def load(root, config_path):
         verify_local_git_protection(local_path)
     project = _document(project_bytes)
     local = _document(local_bytes) if local_bytes is not None else None
-    config, paths, sources = compose(root, project, local)
+    config, paths, sources = compose(root, project, local, consolidated_layout=consolidated)
     # Bind observed absence as well as both documents; callers must revalidate before mutations.
     if (_read_regular(project_path) != project_bytes or
             _read_regular(local_path, optional=True) != local_bytes):
@@ -193,18 +228,29 @@ def plan_storage_change(layers, storage):
     requested = json.loads(canonical(storage))
     target_project = json.loads(canonical(layers.project_config))
     target_project['storage'] = requested
-    desired = StoragePaths.resolve(layers.paths.project, target_project)
+    consolidated = is_consolidated_config_path(layers.paths.project, layers.project_path)
+    desired = StoragePaths.resolve(layers.paths.project, target_project, consolidated_layout=consolidated)
     if layers.local_config is None:
         target_path = layers.project_path
         target_document = target_project
         effective = target_project
     else:
+        from storage_paths import effective_storage_defaults
+        defaults = effective_storage_defaults(layers.paths.project, consolidated_layout=consolidated)
         # A complete local root set prevents omitted fields falling back to old shared roots.
-        values = {key: requested.get(key, str(Path(requested.get('workspaceRoot', '.creative')) / 'objects')
-                  if key == 'objectRoot' else default) for key, default in STORAGE_DEFAULTS.items()}
+        values = {
+            key: requested.get(
+                key,
+                str(Path(requested.get('workspaceRoot', defaults['workspaceRoot'])) / 'objects')
+                if key == 'objectRoot' else default,
+            )
+            for key, default in defaults.items()
+        }
         target_document = {**json.loads(canonical(layers.local_config)), 'storage':values}
         target_path = layers.local_path
-        effective, observed, _ = compose(layers.paths.project, layers.project_config, target_document)
+        effective, observed, _ = compose(
+            layers.paths.project, layers.project_config, target_document, consolidated_layout=consolidated
+        )
         if observed.binding() != desired.binding():
             raise ValueError('Target configuration layers do not resolve the requested roots')
     recipe_sha = configuration_identity(layers.config)
@@ -258,8 +304,9 @@ def owning_document(root, config_path, plan):
     project_bytes = base64.b64decode(plan['source_project_bytes_base64'], validate=True)
     encoded_local = plan['source_local_bytes_base64']
     local_bytes = base64.b64decode(encoded_local, validate=True) if encoded_local is not None else None
+    consolidated = is_consolidated_config_path(root, project_path)
     project = _document(project_bytes); local = _document(local_bytes) if local_bytes is not None else None
-    config, paths, sources = compose(root, project, local)
+    config, paths, sources = compose(root, project, local, consolidated_layout=consolidated)
     project_sha = hashlib.sha256(project_bytes).hexdigest()
     local_sha = hashlib.sha256(local_bytes).hexdigest() if local_bytes is not None else None
     revision = project_sha if local_sha is None else hashlib.sha256(canonical({'project':project_sha,'local':local_sha})).hexdigest()
@@ -270,7 +317,7 @@ def owning_document(root, config_path, plan):
         raise ValueError('Configuration owning document plan is inconsistent')
     target_bytes = base64.b64decode(plan['target_bytes_base64'], validate=True)
     target_document = _document(target_bytes)
-    effective = target_document if local is None else compose(root, project, target_document)[0]
+    effective = target_document if local is None else compose(root, project, target_document, consolidated_layout=consolidated)[0]
     identity = layers.project_identity if local is None else layers.local_identity
     if not isinstance(identity, dict) or not stat.S_ISREG(identity.get('mode', 0)):
         raise ValueError('Configuration owning document requires a regular source identity')

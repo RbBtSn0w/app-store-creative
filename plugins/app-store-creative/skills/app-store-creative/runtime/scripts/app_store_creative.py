@@ -84,12 +84,10 @@ def run(args):
             require_declared_video=True, platform=getattr(args, 'platform', None))
 
     if args.command == "ppo":
-        cfg = project_path(getattr(args, "config", None))
-        if cfg is None:
-            cfg = root / "creative.config.json"
+        from configuration_layers import discover_config_path, load
+        cfg = project_path(getattr(args, "config", None)) or discover_config_path(root)
         if not cfg.is_file():
             raise FileNotFoundError(f"Configuration file not found: {cfg}")
-        from configuration_layers import load
         base_config = load(root, cfg).config
 
         if args.ppo_action == "bind":

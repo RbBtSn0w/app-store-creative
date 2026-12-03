@@ -8,7 +8,9 @@ from studio_contract import check_config
 
 def preview(root, config, current=None, config_path=None):
     check_config(config)
-    paths = StoragePaths.resolve(root, config)
+    from configuration_layers import is_consolidated_config_path
+    consolidated = is_consolidated_config_path(root, config_path)
+    paths = StoragePaths.resolve(root, config, consolidated_layout=consolidated)
     raw = config.get('storage', {})
     names = {'workspaceRoot': 'workspace', 'objectRoot': 'objects',
              'releaseRoot': 'releases', 'publicationRoot': 'publications'}
@@ -18,7 +20,7 @@ def preview(root, config, current=None, config_path=None):
         source = 'project' if key in raw else ('derived' if key == 'objectRoot' else 'default')
         roots[key] = {'configured': configured, 'source': source,
                       'resolved': str(getattr(paths, label))}
-    current_paths = StoragePaths.resolve(root, current) if current is not None else None
+    current_paths = StoragePaths.resolve(root, current, consolidated_layout=consolidated) if current is not None else None
     managed = False
     if current_paths is not None:
         owner = current_paths.workspace / 'owner.json'
@@ -43,9 +45,10 @@ def preview(root, config, current=None, config_path=None):
 
 def preview_configuration(root, config, config_path):
     """Resolve a shared draft against currently protected host-local authority."""
-    from configuration_layers import load, compose
+    from configuration_layers import is_consolidated_config_path, load, compose
     layers = load(root, config_path)
-    effective, _, sources = compose(root, config, layers.local_config)
+    consolidated = is_consolidated_config_path(root, layers.project_path)
+    effective, _, sources = compose(root, config, layers.local_config, consolidated_layout=consolidated)
     report = preview(root, effective, layers.config, layers.project_path)
     for key, source in sources.items():
         report['roots'][key]['source'] = source

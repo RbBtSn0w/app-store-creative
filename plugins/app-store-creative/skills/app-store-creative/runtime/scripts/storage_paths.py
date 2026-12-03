@@ -1,6 +1,9 @@
 """Storage root resolution and workspace paths independent of lifecycle operations."""
 from dataclasses import dataclass
+import hashlib
+import os
 from pathlib import Path
+import sys
 
 
 def overlaps(a, b):
@@ -9,6 +12,33 @@ def overlaps(a, b):
 
 STORAGE_DEFAULTS = {'workspaceRoot': '.creative', 'objectRoot': '.creative/objects',
                     'releaseRoot': 'creative-releases', 'publicationRoot': 'creative-publications'}
+CONSOLIDATED_CONFIG_RELPATH = '.creative/config.json'
+LEGACY_CONFIG_RELPATH = 'creative.config.json'
+
+
+def external_state_root(project_root) -> Path:
+    """Resolve an isolated per-worktree external runtime state root outside the repository."""
+    repo_hash = hashlib.sha256(str(Path(project_root).resolve()).encode('utf-8')).hexdigest()[:16]
+    override = os.environ.get('CREATIVE_STATE_DIR', '').strip()
+    if override:
+        base = Path(override).expanduser().resolve()
+    elif sys.platform == 'darwin':
+        base = (Path.home() / 'Library' / 'Caches' / 'app-store-creative').resolve()
+    else:
+        base = (Path.home() / '.cache' / 'app-store-creative').resolve()
+    return base / repo_hash
+
+
+def effective_storage_defaults(project_root, *, consolidated_layout: bool = False) -> dict[str, str]:
+    if not consolidated_layout:
+        return dict(STORAGE_DEFAULTS)
+    ws = str(external_state_root(project_root))
+    return {
+        'workspaceRoot': ws,
+        'objectRoot': str(Path(ws) / 'objects'),
+        'releaseRoot': '.creative/releases',
+        'publicationRoot': '.creative/publications',
+    }
 
 
 @dataclass(frozen=True)
@@ -20,18 +50,22 @@ class StoragePaths:
     publications: Path
 
     @classmethod
-    def resolve(cls, root, config):
+    def resolve(cls, root, config, *, consolidated_layout: bool = False):
         root = Path(root).resolve()
         raw = config.get('storage', {})
         if not isinstance(raw, dict):
             raise ValueError('storage must be an object')
-        defaults = STORAGE_DEFAULTS
+        defaults = effective_storage_defaults(root, consolidated_layout=consolidated_layout)
         unknown = set(raw) - set(defaults)
         if unknown:
             raise ValueError(f'Unknown storage fields: {sorted(unknown)}')
         paths = []
         for key, default in defaults.items():
-            value = raw.get(key, str(Path(raw.get('workspaceRoot', '.creative')) / 'objects') if key == 'objectRoot' else default)
+            if key == 'objectRoot':
+                ws_default = raw.get('workspaceRoot', defaults['workspaceRoot'])
+                value = raw.get(key, str(Path(ws_default) / 'objects'))
+            else:
+                value = raw.get(key, default)
             if not isinstance(value, str) or not value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value):
                 raise ValueError(f'Invalid storage path: {key}')
             path = Path(value)

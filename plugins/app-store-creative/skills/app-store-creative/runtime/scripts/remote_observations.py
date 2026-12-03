@@ -126,6 +126,53 @@ def retrieve_observation_evidence(path, expected_sha256, backend_root, destinati
             'remote_verified': False, 'summary': summary, 'summary_sha256': locator['summary_sha256']}
 
 
+def evaluate_publication_gates(assets, active_observations, max_age_seconds=86400):
+    """Reduce active bound observations across assets into per-gate status, freshness, and gaps."""
+    if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or max_age_seconds <= 0:
+        raise ValueError('Observation freshness must be positive seconds')
+    gates = []
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=max_age_seconds)
+    for asset in assets:
+        scoped = [o for o in active_observations if o.get('artifact_id') == asset['artifact_id']]
+        remote_ids = {o.get('remote_id') for o in scoped if o.get('remote_id')}
+        for gate in requirements(asset):
+            matching = sorted([o for o in scoped if o.get('gate') == gate],
+                              key=lambda item: datetime.fromisoformat(item['observed_at']))
+            verdicts = {
+                gate_result(asset, gate, o['facts'], o['source'])
+                if datetime.fromisoformat(o['observed_at']) >= cutoff else 'UNKNOWN'
+                for o in matching
+            }
+            latest = matching[-1] if matching else None
+            fresh = (datetime.fromisoformat(latest['observed_at']) >= cutoff) if latest else None
+            if len(remote_ids) > 1 or {'PASS', 'FAIL'} <= verdicts:
+                verdict = 'CONFLICT'
+            elif 'FAIL' in verdicts:
+                verdict = 'FAIL'
+            elif verdicts == {'PASS'}:
+                verdict = 'PASS'
+            else:
+                verdict = 'UNKNOWN'
+            if verdict == 'UNKNOWN':
+                if not matching:
+                    missing_evidence = ['No observation recorded for gate']
+                elif fresh is False:
+                    missing_evidence = ['Latest observation is stale']
+                elif gate in ('media', 'playback', 'poster'):
+                    missing_evidence = ['Independent visual/playback verification evidence required']
+                else:
+                    missing_evidence = ['Incomplete observation facts']
+            else:
+                missing_evidence = []
+            gates.append({'artifact_id': asset['artifact_id'], 'gate': gate, 'status': verdict,
+                          'observations': [o['id'] for o in matching],
+                          'latest_observed_at': latest['observed_at'] if latest else None,
+                          'fresh': fresh,
+                          'latest_facts': latest['facts'] if latest else None,
+                          'missing_evidence': missing_evidence})
+    return gates
+
+
 class ObservationOperations:
     def _find_identical_observation(self, publication_id, observation):
         allowed = {'plan_sha256', 'target', 'artifact_id', 'remote_id', 'gate', 'source',
@@ -337,6 +384,19 @@ class ObservationOperations:
             raise ValueError('Observation freshness must be positive seconds')
         try:
             plan = self._read('publications', publication_id, 'plan')
+        except FileNotFoundError:
+            portable_dir = self.paths.publications / publication_id
+            if (portable_dir / 'plan.json').is_file():
+                from publication_lifecycle import inspect_portable_publication
+                return inspect_portable_publication(self.paths.project, portable_dir, max_age_seconds=max_age_seconds)
+            return {'publication_id': publication_id, 'delivery_id': None, 'status': 'FAIL',
+                    'remote_verified': False, 'remote_write': False, 'gates': [],
+                    'evidence_custody': {'records': [], 'versions': [],
+                        'errors': ['Publication plan could not be verified.'], 'writes_performed': False},
+                    'remote_media_verified': False, 'archive_verified': False,
+                    'retrieval_verified': False, 'upload_approval': 'pending',
+                    'max_age_seconds': max_age_seconds, 'approval_errors': [],
+                    'reason': 'Publication plan could not be verified. Inspect saved records before retrying.'}
         except (ValueError, OSError):
             # An unreadable plan cannot supply trusted delivery or media identities.
             return {'publication_id': publication_id, 'delivery_id': None, 'status': 'FAIL',
@@ -353,43 +413,7 @@ class ObservationOperations:
         observations = [o for o in observations if o['publication_id'] == publication_id]
         superseded = {identity for item in observations for identity in item['supersedes']}
         active = [o for o in observations if o['id'] not in superseded]
-        gates = []
-        cutoff = datetime.now(timezone.utc) - timedelta(seconds=max_age_seconds)
-        for asset in plan['assets']:
-            scoped = [o for o in active if o['artifact_id'] == asset['artifact_id']]
-            remote_ids = {o['remote_id'] for o in scoped}
-            for gate in requirements(asset):
-                matching = sorted([o for o in scoped if o['gate'] == gate],
-                                  key=lambda item: datetime.fromisoformat(item['observed_at']))
-                verdicts = {gate_result(asset, gate, o['facts'], o['source']) if datetime.fromisoformat(o['observed_at']) >= cutoff else 'UNKNOWN'
-                            for o in matching}
-                latest = matching[-1] if matching else None
-                fresh = (datetime.fromisoformat(latest['observed_at']) >= cutoff) if latest else None
-                if len(remote_ids) > 1 or {'PASS', 'FAIL'} <= verdicts:
-                    verdict = 'CONFLICT'
-                elif 'FAIL' in verdicts:
-                    verdict = 'FAIL'
-                elif verdicts == {'PASS'}:
-                    verdict = 'PASS'
-                else:
-                    verdict = 'UNKNOWN'
-                if verdict == 'UNKNOWN':
-                    if not matching:
-                        missing_evidence = ['No observation recorded for gate']
-                    elif fresh is False:
-                        missing_evidence = ['Latest observation is stale']
-                    elif gate in ('media', 'playback', 'poster'):
-                        missing_evidence = ['Independent visual/playback verification evidence required']
-                    else:
-                        missing_evidence = ['Incomplete observation facts']
-                else:
-                    missing_evidence = []
-                gates.append({'artifact_id': asset['artifact_id'], 'gate': gate, 'status': verdict,
-                              'observations': [o['id'] for o in matching],
-                              'latest_observed_at': latest['observed_at'] if latest else None,
-                              'fresh': fresh,
-                              'latest_facts': latest['facts'] if latest else None,
-                              'missing_evidence': missing_evidence})
+        gates = evaluate_publication_gates(plan['assets'], active, max_age_seconds=max_age_seconds)
         approvals = self._approval_status_records()
         approved = any(not errors and self._upload_approval_matches(a, plan, plan_hash) for a, errors in approvals)
         from pathlib import Path

@@ -78,6 +78,14 @@ For `git`-mode archives on a locally committed, not-yet-pushed branch, omit `--a
 
 The normalized observation must bind plan hash, target, artifact and remote resource identities, gate, source, time, evidence reference, and facts. Do not fabricate observations from upload logs or infer poster readiness from a selected time code. The current runtime consumes normalized evidence; ASC response normalization is not yet a complete automatic adapter. Report that integration gap when it matters.
 
+Use `publication status` or `publication inspect --path <committed-publication-dir>` in a clean checkout to inspect committed releases and handoffs anchored on `manifest_sha256`, even when pre-squash archive commit SHAs are absent from single-branch history.
+
+## Consolidated `.creative/` Control Plane & External State
+
+Projects can consolidate tracked control-plane files under `.creative/` (`/.creative/config.json`, `/.creative/releases/`, `/.creative/publications/`) instead of root-level `creative.config.json`, `creative-releases/`, and `creative-publications/`. Configuration discovery resolves `.creative/config.json` first and falls back to `creative.config.json`, failing explicitly if both exist without `--config`.
+
+When `.creative/config.json` is active and no explicit `storage.workspaceRoot` is configured, ephemeral runtime state (`objects/`, `records/`, `work/`, `.cache/`) defaults outside the repository under `CREATIVE_STATE_DIR/<repo-hash>` (or the OS cache directory `~/Library/Caches/app-store-creative/<repo-hash>` on macOS), keyed by resolved worktree path so concurrent worktrees stay isolated and `rm -rf` of external caches never deletes tracked control-plane files.
+
 ## Retention and Recovery
 
 Inspect inventory and plan maintenance before mutation. Unknown files remain report-only; candidate/approval/delivery/publication, incident, and lease dependencies protect objects. Quarantine, restore, and purge are distinct operations. Do not delete custom roots, Git history, or remote media caches.

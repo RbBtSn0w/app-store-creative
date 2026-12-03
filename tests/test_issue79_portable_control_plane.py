@@ -1,0 +1,234 @@
+"""Regression tests for Issue #79: manifest-anchored clean-clone publications and consolidated .creative control plane."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT = TESTS_DIR.parents[0]
+SCRIPTS = ROOT / "plugins/app-store-creative/skills/app-store-creative/runtime/scripts"
+CLI = ROOT / "plugins/app-store-creative/scripts/app_store_creative.py"
+
+for _p in (str(SCRIPTS), str(TESTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import artifact_lifecycle as lifecycle
+import configuration_layers
+import storage_paths
+from test_v2_workflow import create_mock_png
+
+
+class Issue79PortableControlPlaneTests(unittest.TestCase):
+    def _git(self, repo: Path, *args: str) -> str:
+        res = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    def _consolidated_config(self) -> dict:
+        return {
+            "project": {
+                "id": "keytales",
+                "name": "KeyTales",
+                "bundleId": "com.example.keytales",
+                "defaultLocale": "en-US",
+                "locales": ["en-US"],
+            },
+            "targets": ["mac_16_10"],
+            "theme": {"background": {"type": "solid", "colors": ["#0F172A"]}},
+            "archivePolicy": {"schema_version": 1, "mediaMode": "git"},
+            "artifactPolicy": {"schema_version": 1, "mediaBudgetBytes": 1073741824},
+            "cards": [
+                {
+                    "id": "01-hero",
+                    "headline": "Type & Play",
+                    "screenshot": "captures/mac.png",
+                }
+            ],
+        }
+
+    def test_consolidated_layout_discovery_external_state_and_worktree_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            state_dir = base / "state-root"
+            repo_a = base / "wt-a"
+            repo_b = base / "wt-b"
+            for r in (repo_a, repo_b):
+                (r / ".creative").mkdir(parents=True)
+                (r / ".creative/config.json").write_text(json.dumps(self._consolidated_config()))
+
+            old_env = os.environ.get("CREATIVE_STATE_DIR")
+            os.environ["CREATIVE_STATE_DIR"] = str(state_dir)
+            try:
+                core_a = lifecycle.Lifecycle.from_configuration(repo_a)
+                core_b = lifecycle.Lifecycle.from_configuration(repo_b)
+                self.assertEqual(core_a.paths.releases, repo_a / ".creative/releases")
+                self.assertEqual(core_a.paths.publications, repo_a / ".creative/publications")
+                self.assertTrue(core_a.paths.workspace.is_relative_to(state_dir))
+                self.assertTrue(core_b.paths.workspace.is_relative_to(state_dir))
+                self.assertNotEqual(core_a.paths.workspace, core_b.paths.workspace)
+
+                policy = core_a.git_policy("git")
+                self.assertIn("/.creative/config.local.json", policy["gitignore"])
+                self.assertNotIn("/.creative/", policy["gitignore"])
+                self.assertEqual(
+                    sorted(policy["tracked_roots"]),
+                    [".creative/publications", ".creative/releases"],
+                )
+
+                # Dual-config conflict must reject without --config
+                (repo_a / "creative.config.json").write_text(json.dumps(self._consolidated_config()))
+                with self.assertRaisesRegex(ValueError, "Conflicting project configurations"):
+                    configuration_layers.discover_config_path(repo_a)
+                # Explicit --config resolves cleanly
+                explicit = configuration_layers.discover_config_path(repo_a, ".creative/config.json")
+                self.assertEqual(explicit, (repo_a / ".creative/config.json").resolve())
+            finally:
+                if old_env is None:
+                    os.environ.pop("CREATIVE_STATE_DIR", None)
+                else:
+                    os.environ["CREATIVE_STATE_DIR"] = old_env
+
+    def test_squash_merged_clean_clone_discovers_and_verifies_publication_without_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            state_dir = base / "creative-state"
+            prod_repo = base / "prod"
+            bare_remote = base / "remote.git"
+            clean_clone = base / "clean-clone"
+            prod_repo.mkdir()
+            (prod_repo / ".creative").mkdir()
+            create_mock_png(prod_repo / "captures/mac.png", 2880, 1800)
+            cfg = self._consolidated_config()
+            (prod_repo / ".creative/config.json").write_text(json.dumps(cfg))
+
+            self._git(prod_repo, "init", "-b", "main")
+            self._git(prod_repo, "config", "user.name", "Test")
+            self._git(prod_repo, "config", "user.email", "test@example.invalid")
+            (prod_repo / ".gitignore").write_text("/.creative/config.local.json\n")
+            self._git(prod_repo, "add", ".creative/config.json", "captures/mac.png", ".gitignore")
+            self._git(prod_repo, "commit", "-m", "chore: initial app config")
+            self._git(prod_repo, "checkout", "-b", "feat/creative-pack")
+
+            env = {**os.environ, "CREATIVE_STATE_DIR": str(state_dir)}
+            old_env = os.environ.get("CREATIVE_STATE_DIR")
+            os.environ["CREATIVE_STATE_DIR"] = str(state_dir)
+            try:
+                core = lifecycle.Lifecycle.from_configuration(prod_repo)
+                run = core.start_run({"platform": "MAC_OS", "version": "1.0.0"})
+                attempt = core.start_attempt(run["id"], "render", "test")
+                work = core.work_path(attempt["id"])
+                (work / "inputs/captures").mkdir(parents=True)
+                (work / "inputs/captures/mac.png").write_bytes((prod_repo / "captures/mac.png").read_bytes())
+                cap_in = core.register(attempt["id"], work / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+                create_mock_png(work / "out.png", 2880, 1800)
+                shot = core.register(attempt["id"], work / "out.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/mac_16_10/01-hero.png")
+                core.finish_attempt(attempt["id"], "succeeded")
+                cand = core.select(run["id"], [shot["id"]])
+                val = core.validate_candidate(cand["id"])
+                self.assertEqual(val["status"], "PASS", val["errors"])
+                d_app = core.approve_design(cand["id"], val["id"], "owner", "msg:design")
+                delivery = core.seal(cand["id"], val["id"], d_app["id"])
+
+                self._git(prod_repo, "add", ".creative/releases")
+                self._git(prod_repo, "commit", "-m", "chore: commit sealed delivery")
+                delivery_commit = self._git(prod_repo, "rev-parse", "HEAD")
+
+                target = {"app_id": "111", "bundle_id": cfg["project"]["bundleId"], "version_id": "v-mac", "platform": "MAC_OS"}
+                plan = core.plan_publication(delivery["id"], archive_commit=delivery_commit, remote_target=target)
+                core.approve_upload(plan["id"], "owner", "msg:upload")
+                raw_ev = b'{"status":"COMPLETE"}'
+                core.record_observation(
+                    plan["id"],
+                    {
+                        "plan_sha256": hashlib.sha256(lifecycle.canonical(plan)).hexdigest(),
+                        "target": target,
+                        "artifact_id": plan["assets"][0]["artifact_id"],
+                        "remote_id": "remote-shot-1",
+                        "gate": "processing",
+                        "source": "asc-cli",
+                        "observed_at": datetime.now(timezone.utc).isoformat(),
+                        "evidence_reference": "asc:screenshots:list:v-mac",
+                        "evidence_sha256": hashlib.sha256(raw_ev).hexdigest(),
+                        "facts": {"processing_state": "COMPLETE"},
+                    },
+                    raw_ev,
+                )
+                core.export_publication(plan["id"], write=True)
+
+                # Simulate cache purge inside external state before squash (#79 acceptance #3)
+                cache_file = core.paths.cache / "ios_walk" / "temp.bin"
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_bytes(b"regenerable-cache")
+                for p in list(core.paths.cache.rglob("*")):
+                    if p.is_file() and p.name != ".gitignore":
+                        p.unlink()
+                self.assertEqual(core.delivery_status(delivery["id"])["local_status"], "PASS")
+
+                # Commit publication and squash-merge onto main, removing delivery_commit from main history!
+                self._git(prod_repo, "add", ".creative/publications")
+                self._git(prod_repo, "commit", "-m", "chore: commit publication")
+                self._git(prod_repo, "checkout", "main")
+                self._git(prod_repo, "merge", "--squash", "feat/creative-pack")
+                self._git(prod_repo, "commit", "-m", "feat: squash creative artifacts into main")
+                self._git(prod_repo, "branch", "-D", "feat/creative-pack")
+
+                subprocess.run(["git", "init", "--bare", str(bare_remote)], check=True, capture_output=True)
+                self._git(prod_repo, "remote", "add", "origin", str(bare_remote))
+                self._git(prod_repo, "push", "origin", "main")
+
+                # Clean single-branch clone with fresh empty CREATIVE_STATE_DIR (NO producer workspace!)
+                subprocess.run(
+                    ["git", "clone", "--no-local", "--single-branch", "-b", "main", str(bare_remote), str(clean_clone)],
+                    check=True, capture_output=True,
+                )
+                clean_state = base / "clean-state"
+                clean_env = {**os.environ, "CREATIVE_STATE_DIR": str(clean_state)}
+
+                listed = subprocess.run(
+                    [sys.executable, str(CLI), "publication", "list", "--repo", str(clean_clone)],
+                    capture_output=True, text=True, env=clean_env,
+                )
+                self.assertEqual(listed.returncode, 0, listed.stderr)
+                listed_data = json.loads(listed.stdout)
+                self.assertEqual(len(listed_data["publications"]), 1)
+                self.assertEqual(listed_data["publications"][0]["id"], plan["id"])
+
+                status_res = subprocess.run(
+                    [sys.executable, str(CLI), "publication", "status", "--repo", str(clean_clone), "--id", plan["id"]],
+                    capture_output=True, text=True, env=clean_env,
+                )
+                self.assertEqual(status_res.returncode, 0, status_res.stderr)
+                status_data = json.loads(status_res.stdout)
+                self.assertTrue(status_data["content_verified"])
+                self.assertFalse(status_data["archive_commit_present"])
+                self.assertTrue(status_data["historical_approval_verified"])
+                self.assertEqual(status_data["upload_approval"], "approved")
+                proc_gate = next(g for g in status_data["gates"] if g["gate"] == "processing")
+                self.assertEqual(proc_gate["status"], "PASS")
+
+                pub_dir = clean_clone / ".creative/publications" / plan["id"]
+                inspect_res = subprocess.run(
+                    [sys.executable, str(CLI), "publication", "inspect", "--repo", str(clean_clone), "--path", str(pub_dir)],
+                    capture_output=True, text=True, env=clean_env,
+                )
+                self.assertEqual(inspect_res.returncode, 0, inspect_res.stderr)
+                inspect_data = json.loads(inspect_res.stdout)
+                self.assertTrue(inspect_data["content_verified"])
+                self.assertEqual(inspect_data["source_mode"], "portable-publication")
+            finally:
+                if old_env is None:
+                    os.environ.pop("CREATIVE_STATE_DIR", None)
+                else:
+                    os.environ["CREATIVE_STATE_DIR"] = old_env
