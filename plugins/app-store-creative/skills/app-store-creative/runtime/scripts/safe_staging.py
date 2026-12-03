@@ -59,6 +59,37 @@ class StagedFile:
         finally:
             os.close(parent)
 
+    def replace(self, destination):
+        """Atomically replace a regular file destination with this descriptor-bound staged file."""
+        destination = Path(destination)
+        self.check_directory()
+        self.sync()
+        current = os.stat(self.name, dir_fd=self.descriptor, follow_symlinks=False)
+        if not stat.S_ISREG(current.st_mode) or identity(current) != self.file_identity:
+            raise ValueError('Staged file identity changed')
+        if not destination.is_absolute():
+            raise ValueError('Staged destination must be absolute')
+        if destination.is_symlink():
+            raise ValueError('Staged destination is symlinked')
+        if destination.parent.resolve() != destination.parent:
+            raise ValueError('Staged destination parent contains aliases')
+        parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if (destination.parent.resolve() != destination.parent
+                    or identity(destination.parent.lstat()) != identity(os.fstat(parent))):
+                raise ValueError('Staged destination parent changed')
+            try:
+                existing = os.stat(destination.name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                if stat.S_ISLNK(existing.st_mode) or not stat.S_ISREG(existing.st_mode):
+                    raise ValueError('Staged destination must be a regular file')
+            os.replace(self.name, destination.name, src_dir_fd=self.descriptor, dst_dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+
 
 @contextmanager
 def staged_file(directory):

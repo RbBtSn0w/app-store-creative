@@ -311,3 +311,130 @@ class Issue81And76ClosureTests(unittest.TestCase):
             self.assertEqual(summary["asc_guidance"]["targets"][0]["target"], "iphone_duo_outer")
             self.assertEqual(len(summary["upload_approvals"]), 1)
             self.assertIn("authorization_reference_sha256", summary["upload_approvals"][0])
+
+    def test_reexport_updates_handoff_summary_supersession_dedup_and_batch_type_errors(self):
+        from datetime import timedelta
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / ".creative").mkdir(exist_ok=True)
+            cfg = {
+                "project": {"id": "demo", "name": "Demo", "bundleId": "com.example.demo", "defaultLocale": "en-US", "locales": ["en-US"]},
+                "targets": ["iphone_duo_outer"],
+                "theme": {"background": {"type": "solid", "colors": ["#0F172A"]}},
+                "archivePolicy": {"schema_version": 1, "mediaMode": "local"},
+                "artifactPolicy": {"schema_version": 1, "mediaBudgetBytes": 1073741824},
+                "cards": [
+                    {"id": "01", "headline": "Duo", "screenshot": "cap.png", "targets": ["iphone_duo_outer"]},
+                ],
+            }
+            (root / "creative.config.json").write_text(json.dumps(cfg))
+            store = lifecycle.Lifecycle(root, cfg)
+            create_mock_png(root / "cap.png", 1398, 2034)
+            run = store.start_run({"platform": "IOS", "version": "1.0.0", "targets": ["iphone_duo_outer"]})
+            attempt = store.start_attempt(run["id"], "render", "test")
+            work = store.work_path(attempt["id"])
+            (work / "inputs").mkdir(parents=True)
+            (work / "inputs/cap.png").write_bytes((root / "cap.png").read_bytes())
+            cap_in = store.register(attempt["id"], work / "inputs/cap.png", "capture", logical_path="cap.png")
+            create_mock_png(work / "duo.png", 1398, 2034)
+            duo_out = store.register(attempt["id"], work / "duo.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/iphone_duo_outer/01.png")
+            store.finish_attempt(attempt["id"], "succeeded")
+            cand = store.select(run["id"], [duo_out["id"]])
+            val = store.validate_candidate(cand["id"])
+            self.assertEqual(val["status"], "PASS", val["errors"])
+            d_app = store.approve_design(cand["id"], val["id"], "owner", "msg:design")
+            delivery = store.seal(cand["id"], val["id"], d_app["id"])
+
+            target = {"app_id": "111", "bundle_id": cfg["project"]["bundleId"], "version_id": "v1", "platform": "IOS"}
+            plan = store.plan_publication(delivery["id"], remote_target=target, local_delivery=True)
+            plan_sha = hashlib.sha256(lifecycle.canonical(plan)).hexdigest()
+            shot_asset = plan["assets"][0]
+
+            # 1) Initial export before upload approval or observations
+            exp1 = store.export_publication(plan["id"], write=True)
+            summary_path = Path(exp1["handoff_path"]).parent / "handoff-summary.json"
+            s1 = json.loads(summary_path.read_text())
+            self.assertEqual(s1["upload_approvals"], [])
+            processing_gate_s1 = next(g for g in s1["assets"][0]["gates"] if g["gate"] == "processing")
+            self.assertEqual(processing_gate_s1["status"], "UNKNOWN")
+
+            # Unchanged re-export skips write cleanly
+            mtime_before = summary_path.stat().st_mtime_ns
+            store.export_publication(plan["id"], write=True)
+            self.assertEqual(summary_path.stat().st_mtime_ns, mtime_before)
+
+            # 2) Record FAIL obs A and PASS obs B -> processing gate CONFLICT
+            evidence = b'{"ok": true}'
+            ev_sha = hashlib.sha256(evidence).hexdigest()
+            t0 = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+            t1 = datetime.now(timezone.utc).isoformat()
+            fail_obs = {
+                "plan_sha256": plan_sha,
+                "target": target,
+                "artifact_id": shot_asset["artifact_id"],
+                "remote_id": "remote-1",
+                "gate": "processing",
+                "source": "asc-api",
+                "observed_at": t0,
+                "evidence_reference": "asc:proc:1",
+                "evidence_sha256": ev_sha,
+                "facts": {"processing_state": "FAILED"},
+            }
+            pass_obs = {
+                "plan_sha256": plan_sha,
+                "target": target,
+                "artifact_id": shot_asset["artifact_id"],
+                "remote_id": "remote-1",
+                "gate": "processing",
+                "source": "asc-api",
+                "observed_at": t1,
+                "evidence_reference": "asc:proc:2",
+                "evidence_sha256": ev_sha,
+                "facts": {"processing_state": "COMPLETE"},
+            }
+            obs_a = store.record_observation(plan["id"], fail_obs, evidence)
+            store.record_observation(plan["id"], pass_obs, evidence)
+            proc_conflict = next(g for g in store.publication_status(plan["id"])["gates"] if g["gate"] == "processing")
+            self.assertEqual(proc_conflict["status"], "CONFLICT")
+
+            # Batch resubmit of PASS obs WITH supersedes=[obs_a['id']] must NOT dedup to old B
+            pass_superseding = {**pass_obs, "supersedes": [obs_a["id"]]}
+            batch_sup = store.record_observations_batch(plan["id"], {"observations": [pass_superseding]}, evidence)
+            self.assertEqual(batch_sup["recorded_count"], 1)
+            self.assertEqual(batch_sup["duplicate_count"], 0)
+            proc_resolved = next(g for g in store.publication_status(plan["id"])["gates"] if g["gate"] == "processing")
+            self.assertEqual(proc_resolved["status"], "PASS")
+
+            # Retry with identical supersedes deduplicates cleanly
+            batch_sup_retry = store.record_observations_batch(plan["id"], {"observations": [pass_superseding]}, evidence)
+            self.assertEqual(batch_sup_retry["duplicate_count"], 1)
+            self.assertEqual(batch_sup_retry["recorded_count"], 0)
+
+            # 3) Batch with malformed observed_at: None followed by valid item continues and preserves item errors
+            malformed = {**pass_obs, "gate": "upload", "observed_at": None, "facts": {"found": True, "source_checksum": shot_asset["source_checksum"]}}
+            valid_upload = {**pass_obs, "gate": "upload", "facts": {"found": True, "source_checksum": shot_asset["source_checksum"]}}
+            batch_mixed = store.record_observations_batch(plan["id"], {"observations": [malformed, valid_upload]}, evidence)
+            self.assertFalse(batch_mixed["all_succeeded"])
+            self.assertEqual(batch_mixed["error_count"], 1)
+            self.assertEqual(batch_mixed["recorded_count"], 1)
+            self.assertEqual(batch_mixed["results"][0]["status"], "error")
+            self.assertEqual(batch_mixed["results"][1]["status"], "recorded")
+
+            # Omitted supersedes vs [] deduplicates cleanly on valid_upload
+            batch_empty_sup = store.record_observations_batch(plan["id"], {"observations": [{**valid_upload, "supersedes": []}]}, evidence)
+            self.assertEqual(batch_empty_sup["duplicate_count"], 1)
+            self.assertEqual(batch_empty_sup["recorded_count"], 0)
+
+            # 4) Subsequent export after upload approval + observations atomically updates handoff-summary.json
+            store.approve_upload(plan["id"], "owner", "msg:upload-after")
+            store.export_publication(plan["id"], write=True)
+            s2 = json.loads(summary_path.read_text())
+            self.assertEqual(len(s2["upload_approvals"]), 1)
+            proc_s2 = next(g for g in s2["assets"][0]["gates"] if g["gate"] == "processing")
+            self.assertEqual(proc_s2["status"], "PASS")
+
+            # Symlink guard remains enforced on handoff-summary.json
+            summary_path.unlink()
+            summary_path.symlink_to(root / "cap.png")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                store.export_publication(plan["id"], write=True)

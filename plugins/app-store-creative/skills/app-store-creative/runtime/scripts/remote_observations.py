@@ -128,6 +128,18 @@ def retrieve_observation_evidence(path, expected_sha256, backend_root, destinati
 
 class ObservationOperations:
     def _find_identical_observation(self, publication_id, observation):
+        allowed = {'plan_sha256', 'target', 'artifact_id', 'remote_id', 'gate', 'source',
+                   'observed_at', 'evidence_reference', 'evidence_sha256', 'facts', 'supersedes'}
+        if (not isinstance(observation, dict)
+                or set(observation) - allowed
+                or not (allowed - {'supersedes'}) <= set(observation)):
+            return None
+        raw_supersedes = observation.get('supersedes', [])
+        if (not isinstance(raw_supersedes, list)
+                or any(not isinstance(item, str) or not item for item in raw_supersedes)
+                or len(set(raw_supersedes)) != len(raw_supersedes)):
+            return None
+        normalized_supersedes = sorted(raw_supersedes)
         records_dir = self.paths.workspace / 'records/remote-observations'
         if not records_dir.exists():
             return None
@@ -142,7 +154,8 @@ class ObservationOperations:
         for existing in existing_records:
             if existing['id'] in superseded:
                 continue
-            if all(existing.get(k) == observation.get(k) for k in compare_keys):
+            if (all(existing.get(k) == observation.get(k) for k in compare_keys)
+                    and sorted(existing.get('supersedes', [])) == normalized_supersedes):
                 return existing
         return None
 
@@ -174,7 +187,7 @@ class ObservationOperations:
                 results.append({'index': idx, 'artifact_id': saved['artifact_id'], 'gate': saved['gate'],
                                 'status': 'recorded', 'observation_id': saved['id'],
                                 'verdict': saved['verdict'], 'error': None})
-            except ValueError as err:
+            except (ValueError, TypeError) as err:
                 error_count += 1
                 results.append({'index': idx, 'artifact_id': item.get('artifact_id'), 'gate': item.get('gate'),
                                 'status': 'error', 'observation_id': None, 'verdict': None, 'error': str(err)})
@@ -214,11 +227,16 @@ class ObservationOperations:
                 if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,256}', value) or value.lower().startswith(('/', 'file:', 'http:', 'https:')):
                     raise ValueError('Observation references must be sanitized executor identities')
             validate_observation_facts(gate, facts)
-            observed = datetime.fromisoformat(observation['observed_at'])
+            observed_at = observation['observed_at']
+            if not isinstance(observed_at, str):
+                raise ValueError('Observation time must be an ISO-8601 string')
+            observed = datetime.fromisoformat(observed_at)
             if observed.tzinfo is None or observed > datetime.now(timezone.utc) + timedelta(minutes=5):
                 raise ValueError('Observation time must be timezone-aware and not in the future')
             supersedes = observation.get('supersedes', [])
-            if not isinstance(supersedes, list) or len(set(supersedes)) != len(supersedes):
+            if (not isinstance(supersedes, list)
+                    or any(not isinstance(identity, str) or not identity for identity in supersedes)
+                    or len(set(supersedes)) != len(supersedes)):
                 raise ValueError('Supersession requires unique observation identities')
             for identity in supersedes:
                 prior = self._read('remote-observations', identity)
@@ -539,5 +557,10 @@ class ObservationOperations:
             raise ValueError('Publication handoff summary path is symlinked')
         summary_bytes = canonical(summary)
         if not summary_path.exists() or summary_path.read_bytes() != summary_bytes:
-            self._write_path(summary_path, summary)
+            from safe_staging import staged_file
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            with staged_file(summary_path.parent) as staged:
+                staged.stream.write(summary_bytes)
+                staged.sync()
+                staged.replace(summary_path)
         return count
