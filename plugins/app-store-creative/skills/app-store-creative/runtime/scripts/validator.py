@@ -211,7 +211,8 @@ def _run_validation(
     locales=None,
 ):
     """Validate all assets in artifacts against App Store rules, with zero network dependencies."""
-    cfg_file = config_path or (repo_root / "creative.config.json")
+    from configuration_layers import discover_config_path
+    cfg_file = discover_config_path(repo_root, config_path)
     if not cfg_file.exists():
         raise FileNotFoundError(f"Configuration file not found: {cfg_file}")
 

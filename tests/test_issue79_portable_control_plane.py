@@ -777,3 +777,203 @@ class Issue79PortableControlPlaneTests(unittest.TestCase):
                 any("Publication assets differ from sealed archive" in err for err in tampered_inspected["errors"]),
                 tampered_inspected["errors"],
             )
+
+    def test_portable_observation_fact_validation_archive_symlinks_and_consolidated_cli_consumers(self):
+        import argparse
+        import shutil
+        import app_store_creative as cli
+        import apply_critique
+        import companion_generator
+        import production_lifecycle
+        import publication_lifecycle
+        import remote_observations
+
+        # Unit guard: integer 1 must never coerce to PASS in gate_result
+        dummy_asset = {"artifact_id": "a" * 32, "role": "screenshot", "source_checksum": "b" * 32}
+        self.assertEqual(
+            remote_observations.gate_result(dummy_asset, "media", {"media_verified": 1}, "human-review"),
+            "UNKNOWN",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo = base / "repo"
+            repo.mkdir()
+            (repo / ".creative").mkdir()
+            (repo / "captures").mkdir()
+            create_mock_png(repo / "captures/mac.png", 2880, 1800)
+
+            cfg = self._consolidated_config()
+            cfg["archivePolicy"] = {"schema_version": 1, "mediaMode": "git"}
+            (repo / ".creative/config.json").write_text(json.dumps(cfg, indent=2))
+            (repo / ".gitignore").write_text("/.creative/config.local.json\n")
+
+            self._git(repo, "init", "-b", "main")
+            self._git(repo, "config", "user.name", "Test")
+            self._git(repo, "config", "user.email", "test@example.invalid")
+            self._git(repo, "add", ".creative/config.json", "captures/mac.png", ".gitignore")
+            self._git(repo, "commit", "-m", "init consolidated repo")
+
+            old_env = os.environ.get("CREATIVE_STATE_DIR")
+            os.environ["CREATIVE_STATE_DIR"] = str(base / "state")
+            try:
+                core = lifecycle.Lifecycle.from_configuration(repo)
+                run = core.start_run({"platform": "MAC_OS", "version": "1.0.0"})
+                attempt = core.start_attempt(run["id"], "render", "test")
+                work = core.work_path(attempt["id"])
+                (work / "inputs/captures").mkdir(parents=True)
+                (work / "inputs/captures/mac.png").write_bytes((repo / "captures/mac.png").read_bytes())
+                cap_in = core.register(attempt["id"], work / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+                create_mock_png(work / "out.png", 2880, 1800)
+                shot = core.register(attempt["id"], work / "out.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/mac_16_10/01-hero.png")
+                core.finish_attempt(attempt["id"], "succeeded")
+                cand = core.select(run["id"], [shot["id"]])
+                val = core.validate_candidate(cand["id"])
+                self.assertEqual(val["status"], "PASS", val["errors"])
+                d_app = core.approve_design(cand["id"], val["id"], "owner", "msg:design")
+                delivery = core.seal(cand["id"], val["id"], d_app["id"])
+
+                # latest() discovers .creative/config.json without --config
+                latest_info = production_lifecycle.latest(repo)
+                self.assertEqual(latest_info["candidate_id"], cand["id"])
+
+                archive_rel = Path(delivery["local_path"]).relative_to(repo)
+                self._git(repo, "add", archive_rel.as_posix())
+                self._git(repo, "commit", "-m", "commit sealed archive")
+                archive_commit = self._git(repo, "rev-parse", "HEAD")
+
+                target = {"app_id": "111", "bundle_id": cfg["project"]["bundleId"], "version_id": "v-mac", "platform": "MAC_OS"}
+                plan = core.plan_publication(
+                    delivery["id"],
+                    archive_commit=archive_commit,
+                    remote_target=target,
+                )
+                core.approve_upload(plan["id"], "owner", "msg:upload")
+                raw_ev = b'{"status":"COMPLETE"}'
+                ev_sha = hashlib.sha256(raw_ev).hexdigest()
+                plan_sha = hashlib.sha256(lifecycle.canonical(plan)).hexdigest()
+                shot_id = plan["assets"][0]["artifact_id"]
+                now_iso = datetime.now(timezone.utc).isoformat()
+                for gate, facts in (
+                    ("upload", {"found": True, "source_checksum": plan["assets"][0]["source_checksum"]}),
+                    ("processing", {"processing_state": "COMPLETE"}),
+                    ("media", {"media_verified": True, "image_width": 2880, "image_height": 1800}),
+                ):
+                    core.record_observation(
+                        plan["id"],
+                        {
+                            "plan_sha256": plan_sha,
+                            "target": target,
+                            "artifact_id": shot_id,
+                            "remote_id": "remote-shot-1",
+                            "gate": gate,
+                            "source": "human-review" if gate == "media" else "asc-cli",
+                            "observed_at": now_iso,
+                            "evidence_reference": f"asc:{gate}:1",
+                            "evidence_sha256": ev_sha,
+                            "facts": facts,
+                        },
+                        raw_ev,
+                    )
+                core.export_publication(plan["id"], write=True)
+
+                # 1) Malformed portable observation facts (integer 1 instead of bool True) must not verify
+                int_fact_dir = base / "int-fact-pub"
+                shutil.copytree(core.paths.publications / plan["id"], int_fact_dir)
+                for obs_file in sorted((int_fact_dir / "observations").glob("*.json")):
+                    doc = json.loads(obs_file.read_text())
+                    if doc.get("gate") == "media":
+                        doc["facts"] = {"media_verified": 1}
+                        obs_file.write_bytes(lifecycle.canonical(doc))
+                int_inspected = publication_lifecycle.inspect_portable_publication(repo, int_fact_dir)
+                self.assertEqual(int_inspected["status"], "UNKNOWN", int_inspected)
+                self.assertFalse(int_inspected["remote_verified"])
+                self.assertTrue(
+                    any("invalid facts" in err for err in int_inspected["errors"]),
+                    int_inspected["errors"],
+                )
+
+                # 2) Intra-repo archive symlink (leaf and ancestor) must be rejected before .resolve()
+                sym_repo = base / "sym-archive-repo"
+                shutil.copytree(repo, sym_repo, symlinks=True)
+                moved_pkg = sym_repo / "relocated_pkg"
+                (sym_repo / archive_rel).rename(moved_pkg)
+                (sym_repo / archive_rel).symlink_to(moved_pkg)
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    publication_lifecycle.inspect_portable_publication(sym_repo, sym_repo / ".creative/publications" / plan["id"])
+
+                anc_repo = base / "anc-symlink-repo"
+                shutil.copytree(repo, anc_repo, symlinks=True)
+                moved_root = anc_repo / "relocated_releases"
+                (anc_repo / ".creative/releases").rename(moved_root)
+                (anc_repo / ".creative/releases").symlink_to(moved_root)
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    publication_lifecycle.inspect_portable_publication(anc_repo, anc_repo / ".creative/publications" / plan["id"])
+
+                # 3) Consolidated .creative/config.json consumers work without --config
+                comp_res = cli.run(
+                    argparse.Namespace(
+                        repo=repo,
+                        command="companion",
+                        config=None,
+                        output=None,
+                        target=None,
+                        locale=None,
+                        platform="MAC_OS",
+                    )
+                )
+                self.assertEqual(comp_res["status"], "ok")
+                self.assertTrue(Path(comp_res["path"]).is_file())
+
+                directive_payload = json.dumps({
+                    "card_id": "01-hero",
+                    "target": "mac_16_10",
+                    "locale": "en-US",
+                    "patch": {"headline": "Updated via consolidated config"},
+                })
+                crit_res = cli.run(
+                    argparse.Namespace(
+                        repo=repo,
+                        command="apply-critique",
+                        config=None,
+                        file=None,
+                        json=directive_payload,
+                    )
+                )
+                self.assertEqual(crit_res["status"], "ok")
+                self.assertEqual(crit_res["config_path"], str((repo / ".creative/config.json").resolve()))
+                self.assertEqual(crit_res["updated_cards"], ["01-hero"])
+                updated_cfg = json.loads((repo / ".creative/config.json").read_text())
+                self.assertEqual(updated_cfg["cards"][0]["variants"]["mac_16_10"]["headline"], "Updated via consolidated config")
+
+                # Direct helper calls also resolve .creative/config.json and still reject symlinks
+                direct_comp = companion_generator.generate_companion(repo, platform="MAC_OS")
+                self.assertEqual(direct_comp["status"], "ok")
+                self.assertTrue(Path(direct_comp["path"]).is_file())
+                direct_crit = apply_critique.apply_critique(
+                    repo,
+                    directives_json=json.dumps({
+                        "card_id": "01-hero",
+                        "target": "mac_16_10",
+                        "locale": "en-US",
+                        "patch": {"headline": "Direct helper update"},
+                    }),
+                )
+                self.assertEqual(direct_crit["config_path"], str((repo / ".creative/config.json").resolve()))
+
+                # Symlinked .creative/config.json still rejected in both helpers
+                sym_con_repo = base / "sym-con-helpers"
+                (sym_con_repo / ".creative").mkdir(parents=True)
+                (sym_con_repo / ".creative/config.json").symlink_to(repo / ".creative/config.json")
+                with self.assertRaisesRegex(ValueError, "regular file without symlinks"):
+                    companion_generator.generate_companion(sym_con_repo, platform="MAC_OS")
+                with self.assertRaisesRegex(ValueError, "regular file without symlinks"):
+                    apply_critique.apply_critique(
+                        sym_con_repo,
+                        directives_json=json.dumps({"card_id": "01-hero", "patch": {"headline": "x"}}),
+                    )
+            finally:
+                if old_env is None:
+                    os.environ.pop("CREATIVE_STATE_DIR", None)
+                else:
+                    os.environ["CREATIVE_STATE_DIR"] = old_env

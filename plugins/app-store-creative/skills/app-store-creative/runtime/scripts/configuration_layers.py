@@ -40,6 +40,14 @@ def discover_config_path(root, explicit=None) -> Path:
     return legacy
 
 
+def resolve_regular_config_path(root, explicit=None) -> Path:
+    """Discover configuration path and reject symlinks before canonicalization."""
+    raw = discover_config_path(root, explicit)
+    if raw.is_symlink() or raw.parent.is_symlink():
+        raise ValueError('Configuration must be a regular file without symlinks')
+    return raw.resolve()
+
+
 def is_consolidated_config_path(root, config_path) -> bool:
     if config_path is None:
         return False

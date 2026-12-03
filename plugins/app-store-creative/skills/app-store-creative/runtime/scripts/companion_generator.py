@@ -248,7 +248,8 @@ def generate_companion(
 ) -> dict[str, Any]:
     """Generate a zero-server self-contained companion HTML artifact from creative.config.json."""
     repo = Path(repo_root).resolve()
-    cfg_file = (config_path if config_path and Path(config_path).is_absolute() else repo / (config_path or "creative.config.json")).resolve()
+    from configuration_layers import resolve_regular_config_path
+    cfg_file = resolve_regular_config_path(repo, config_path)
     if not cfg_file.is_file():
         raise FileNotFoundError(f"Configuration file not found: {cfg_file}")
 

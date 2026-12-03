@@ -322,7 +322,8 @@ def run_export(
 ) -> Dict[str, Any]:
     """Export one reviewed input snapshot and record per-output provenance."""
     repo_root = repo_root.resolve()
-    cfg_file = config_path or (repo_root / 'creative.config.json')
+    from configuration_layers import discover_config_path
+    cfg_file = discover_config_path(repo_root, config_path)
     config_bytes = cfg_file.read_bytes()
     if expected_revision is not None and expected_revision != '"' + contract.digest(config_bytes) + '"':
         raise ValueError('Project changed after review; save and export again')

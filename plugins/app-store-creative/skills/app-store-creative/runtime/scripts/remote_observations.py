@@ -58,7 +58,7 @@ def gate_result(asset, gate, facts, source):
             return 'FAIL'
         if source not in {'browser', 'media-probe', 'human-review'}:
             return 'UNKNOWN'
-        return {True: 'PASS', False: 'FAIL'}.get(facts.get('media_verified'), 'UNKNOWN')
+        return 'PASS' if facts.get('media_verified') is True else 'UNKNOWN'
     elif gate == 'poster':
         if facts.get('poster_verified') is False:
             return 'FAIL'

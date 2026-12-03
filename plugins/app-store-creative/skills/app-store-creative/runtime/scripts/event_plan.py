@@ -77,7 +77,9 @@ def plan(root, brief):
     version(brief)
     safe_id(brief["eventKey"])
     require(string(brief["projectId"]) and string(brief["appId"]), "Missing projectId or appId")
-    config = local(root, "creative.config.json")
+    from configuration_layers import discover_config_path
+    discovered = discover_config_path(root)
+    config = local(root, discovered.relative_to(Path(root).resolve()))
     if config.exists():
         cfg = load(config)
         require(require_project_identity(cfg) == brief["projectId"], "Project identity mismatch")

@@ -211,7 +211,7 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
     from configuration_layers import _read_regular
     from delivery_lifecycle import relative_name, verify_archive
     from record_primitives import canonical
-    from remote_observations import evaluate_publication_gates
+    from remote_observations import FACTS, SOURCES, evaluate_publication_gates, validate_observation_facts
 
     root = Path(project_root).resolve()
     pub_dir = Path(publication_dir)
@@ -237,8 +237,14 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
     if archive_root_error is not None:
         errors.append(archive_root_error)
     else:
-        archive_path = (root / archive_rel).resolve()
-        if archive_path.is_symlink() or not archive_path.is_relative_to(root):
+        raw_archive_path = root / archive_rel
+        cur = raw_archive_path
+        while cur != root and cur != cur.parent:
+            if cur.is_symlink():
+                raise ValueError('Portable publication archive path cannot contain symlinks')
+            cur = cur.parent
+        archive_path = raw_archive_path.resolve()
+        if archive_path != raw_archive_path or not archive_path.is_relative_to(root):
             raise ValueError('Portable publication archive path escapes repository root')
 
         if media_mode == 'external':
@@ -319,22 +325,39 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
     if obs_dir.is_dir():
         for obs_path in sorted(obs_dir.glob('*.json')):
             obs = json.loads(_read_regular(obs_path))
+            if not isinstance(obs, dict):
+                errors.append(f'Exported observation {obs_path.name} must be a JSON object')
+                continue
             if obs.get('publication_id') == publication_id and obs.get('plan_sha256') == plan_hash:
+                label = obs.get('id') or obs_path.name
                 if obs.get('target') != plan.get('target'):
-                    errors.append(f"Exported observation {obs.get('id') or obs_path.name} target differs from publication plan")
+                    errors.append(f'Exported observation {label} target differs from publication plan')
+                    continue
+                gate = obs.get('gate')
+                if not isinstance(gate, str) or gate not in FACTS:
+                    errors.append(f'Exported observation {label} has unknown gate')
+                    continue
+                source = obs.get('source')
+                if not isinstance(source, str) or source not in SOURCES:
+                    errors.append(f'Exported observation {label} has unknown source')
+                    continue
+                try:
+                    validate_observation_facts(gate, obs.get('facts'))
+                except ValueError as err:
+                    errors.append(f'Exported observation {label} has invalid facts: {err}')
                     continue
                 observed_at = obs.get('observed_at')
                 if not isinstance(observed_at, str):
-                    errors.append(f"Exported observation {obs.get('id') or obs_path.name} has invalid observed_at")
+                    errors.append(f'Exported observation {label} has invalid observed_at')
                     continue
                 try:
                     observed_dt = datetime.fromisoformat(observed_at)
                 except ValueError:
-                    errors.append(f"Exported observation {obs.get('id') or obs_path.name} has invalid observed_at")
+                    errors.append(f'Exported observation {label} has invalid observed_at')
                     continue
                 if observed_dt.tzinfo is None or observed_dt > cutoff_future:
                     errors.append(
-                        f"Exported observation {obs.get('id') or obs_path.name} observed_at must be timezone-aware and not in the future"
+                        f'Exported observation {label} observed_at must be timezone-aware and not in the future'
                     )
                     continue
                 raw_obs.append(obs)
