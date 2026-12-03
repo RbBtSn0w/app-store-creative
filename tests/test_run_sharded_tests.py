@@ -82,11 +82,29 @@ class ShardedTestRunnerTests(unittest.TestCase):
         self.assertEqual(set(integration) & set(media), set())
         self.assertEqual(set(fast) | set(integration) | set(media), set(all_files))
         for native_test in (
+            "test_approval_commit_integrity.py",
             "test_reverse_configuration_layers.py",
             "test_cross_filesystem_observation_evidence.py",
             "test_configuration_installation_recovery.py",
+            "test_safe_staging.py",
         ):
             self.assertEqual(run_sharded_tests.classify_test_file(tests_dir / native_test), "integration")
+
+    def test_transitive_sibling_import_promotion_and_cycle_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            helper = root / "test_helper.py"
+            wrapper = root / "test_wrapper.py"
+            helper.write_text("from delivery_lifecycle import commit_directory\n")
+            wrapper.write_text("import test_helper\nimport unittest\n")
+            self.assertEqual(run_sharded_tests.classify_test_file(wrapper), "integration")
+
+            pure_a = root / "test_pure_a.py"
+            pure_b = root / "test_pure_b.py"
+            pure_a.write_text("import test_pure_b\n")
+            pure_b.write_text("import test_pure_a\n")
+            self.assertEqual(run_sharded_tests.classify_test_file(pure_a), "fast")
+            self.assertEqual(run_sharded_tests.classify_test_file(pure_b), "fast")
 
     def test_ci_test_report_renders_tier_label_when_present(self) -> None:
         sys.path.insert(0, str(REPO_ROOT / ".github"))

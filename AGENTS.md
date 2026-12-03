@@ -17,7 +17,7 @@ This document outlines the architectural rules, CI invariants, testing standards
   ```
 - **Exception Assertions**: Use `self.assertRaises(...)` or `self.assertRaisesRegex(...)` for exception assertions.
 - **Tiered CI Topology**:
-  - **Tier 1 (`--tier fast`)**: Pure-Python contract, schema, adapter, and lifecycle unit tests (no `ffmpeg`, `swiftc`, `LocalServerContext`, or Darwin-specific syscalls). Runs on `ubuntu-24.04` in CI and is the recommended fast local feedback loop (`python3 .github/run_sharded_tests.py --tier fast`).
+  - **Tier 1 (`--tier fast`)**: Pure-Python contract, schema, and adapter unit tests (no `ffmpeg`, `swiftc`, `LocalServerContext`, `Lifecycle`/storage commits, or Darwin-specific syscalls; transitive imports of integration/media test helpers are promoted out of `fast`). Runs on `ubuntu-24.04` in CI and is the recommended fast local feedback loop (`python3 .github/run_sharded_tests.py --tier fast`).
   - **Tier 2 (`--tier integration`)**: macOS storage, relocation, HTTP server, Git, and `SIGKILL` recovery tests across 2 LPT-balanced `macos-15` shards without installing `ffmpeg`.
   - **Tier 3 (`--tier media`)**: `ffmpeg`/`ffprobe`/`swiftc`/native audio & App Preview capture tests on `macos-15` (plus `validate-crossfs` for real APFS volume relocation on `macos-15`). Do not move Darwin/media jobs to Linux.
 - **Authoritative CI Test Command**: In CI, the 3 tiers run across parallel runners using LPT-weighted file balancing:

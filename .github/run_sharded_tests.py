@@ -13,6 +13,7 @@ job time out silently.
 from __future__ import annotations
 
 import argparse
+import ast
 import faulthandler
 import json
 import os
@@ -44,7 +45,11 @@ _MEDIA_CONTENT_RE = re.compile(
 _INTEGRATION_CONTENT_RE = re.compile(
     r"(darwin|hdiutil|renamex_np|clonefile|SIGKILL|LocalServerContext|studio_server|"
     r"git_lfs|git_remote|git_archive|subprocess|apply_directory_change|exchange_directories|"
-    r"commit_directory|relocation_lifecycle|reverse_relocation|relocation_switch|cross_filesystem)"
+    r"commit_directory|relocation_lifecycle|reverse_relocation|relocation_switch|cross_filesystem|"
+    r"safe_staging|staged_file|clone_or_copy|switch_relocation|plan_relocation|"
+    r"Lifecycle|artifact_lifecycle|delivery_lifecycle|publication_lifecycle|retention_lifecycle|"
+    r"input_lifecycle|inventory_lifecycle|production_lifecycle|configuration_layers|"
+    r"external_media_store|external_delivery_archive|storage_git_policy)"
 )
 
 # Estimated weights (seconds) from CI shard telemetry for LPT balanced sharding.
@@ -64,15 +69,43 @@ DEFAULT_FILE_WEIGHTS: dict[str, float] = {
 }
 
 
-def classify_test_file(path: Path) -> str:
-    """Partition a test module into one of `media`, `integration`, or `fast`."""
-    name = path.name.lower()
+def _sibling_test_imports(path: Path) -> list[Path]:
+    """Return existing sibling Python modules directly imported by a test file."""
     text = path.read_text(encoding="utf-8", errors="ignore")
-    if any(token in name for token in _MEDIA_NAME_TOKENS) or _MEDIA_CONTENT_RE.search(text):
-        return "media"
-    if any(token in name for token in _INTEGRATION_NAME_TOKENS) or _INTEGRATION_CONTENT_RE.search(text):
-        return "integration"
-    return "fast"
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                modules.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module.split(".")[0])
+    siblings = []
+    for mod in sorted(modules):
+        candidate = path.parent / f"{mod}.py"
+        if candidate != path and candidate.is_file():
+            siblings.append(candidate)
+    return siblings
+
+
+def classify_test_file(path: Path) -> str:
+    """Partition a test module into `media`, `integration`, or `fast` (with transitive sibling closure)."""
+    def _classify(target: Path, seen: set[Path]) -> str:
+        name = target.name.lower()
+        text = target.read_text(encoding="utf-8", errors="ignore")
+        if any(token in name for token in _MEDIA_NAME_TOKENS) or _MEDIA_CONTENT_RE.search(text):
+            return "media"
+        if any(token in name for token in _INTEGRATION_NAME_TOKENS) or _INTEGRATION_CONTENT_RE.search(text):
+            return "integration"
+        for dep in _sibling_test_imports(target):
+            if dep not in seen and _classify(dep, seen | {dep}) in ("integration", "media"):
+                return "integration"
+        return "fast"
+
+    return _classify(path, {path})
 
 
 def discover_and_shard(
