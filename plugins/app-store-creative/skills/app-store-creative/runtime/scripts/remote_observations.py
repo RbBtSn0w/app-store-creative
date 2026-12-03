@@ -13,6 +13,17 @@ FACTS = {
 }
 SOURCES = {'asc-api', 'asc-cli', 'browser', 'media-probe', 'human-review'}
 
+STORED_OBSERVATION_REQUIRED = {
+    'schema_version', 'created_at', 'id', 'publication_id', 'plan_sha256', 'target',
+    'artifact_id', 'remote_id', 'gate', 'source', 'observed_at',
+    'evidence_reference', 'evidence_sha256', 'facts', 'supersedes', 'verdict',
+}
+STORED_OBSERVATION_OPTIONAL = {'_commit_event_id'}
+EXPORTED_APPROVAL_FIELDS = {
+    'schema_version', 'created_at', 'id', 'stage', 'actor',
+    'publication_id', 'plan_sha256', 'target', 'authorization_reference_sha256',
+}
+
 
 def validate_observation_facts(gate, facts):
     if not isinstance(facts, dict) or set(facts) - FACTS[gate]:
@@ -173,6 +184,204 @@ def evaluate_publication_gates(assets, active_observations, max_age_seconds=8640
     return gates
 
 
+def validate_observation_payload(observation, plan, plan_hash, *, now_utc=None):
+    """Validate observation fields against its publication plan and return (asset, observed_dt, supersedes)."""
+    if not isinstance(observation, dict):
+        raise ValueError('Invalid observation fields')
+    if observation.get('plan_sha256') != plan_hash:
+        raise ValueError('Observation scope differs from publication plan')
+    if observation.get('target') != plan.get('target'):
+        raise ValueError('Observation scope differs: target differs from publication plan')
+    assets = plan.get('assets')
+    asset = (
+        next((a for a in assets if isinstance(a, dict) and a.get('artifact_id') == observation.get('artifact_id')), None)
+        if isinstance(assets, list) else None
+    )
+    gate = observation.get('gate')
+    source = observation.get('source')
+    if (not asset or not isinstance(gate, str) or gate not in requirements(asset)
+            or not isinstance(source, str) or source not in SOURCES):
+        raise ValueError('Observation artifact, gate or source is outside scope')
+    for key in ('remote_id', 'evidence_reference'):
+        value = observation.get(key)
+        if (not isinstance(value, str)
+                or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,256}', value)
+                or value.lower().startswith(('/', 'file:', 'http:', 'https:'))):
+            raise ValueError('Observation references must be sanitized executor identities')
+    evidence_sha = observation.get('evidence_sha256')
+    if not isinstance(evidence_sha, str) or not re.fullmatch('[0-9a-f]{64}', evidence_sha):
+        raise ValueError('Missing or invalid observation evidence SHA-256')
+    try:
+        validate_observation_facts(gate, observation.get('facts'))
+    except ValueError as err:
+        raise ValueError(f'Observation has invalid facts: {err}') from err
+    observed_at = observation.get('observed_at')
+    if not isinstance(observed_at, str):
+        raise ValueError('Observation time must be an ISO-8601 string')
+    try:
+        observed = datetime.fromisoformat(observed_at)
+    except ValueError as err:
+        raise ValueError('Observation time must be an ISO-8601 string') from err
+    reference_now = now_utc or datetime.now(timezone.utc)
+    if observed.tzinfo is None or observed > reference_now + timedelta(minutes=5):
+        raise ValueError('Observation time must be timezone-aware and not in the future')
+    supersedes = observation.get('supersedes', [])
+    if (not isinstance(supersedes, list)
+            or any(not isinstance(identity, str) or not identity for identity in supersedes)
+            or len(set(supersedes)) != len(supersedes)):
+        raise ValueError('Supersession requires unique observation identities')
+    return asset, observed, supersedes
+
+
+def validate_exported_observation(expected_id, observation, plan, plan_hash, *, now_utc=None):
+    """Validate an exported observation JSON document against the full stored record contract."""
+    if not isinstance(observation, dict):
+        raise ValueError('Invalid exported observation schema')
+    keys = set(observation)
+    if not (STORED_OBSERVATION_REQUIRED <= keys) or keys - (STORED_OBSERVATION_REQUIRED | STORED_OBSERVATION_OPTIONAL):
+        raise ValueError('Invalid exported observation schema')
+    if type(observation.get('schema_version')) is not int or observation['schema_version'] != 1:
+        raise ValueError('Invalid exported observation schema')
+    obs_id = observation.get('id')
+    if not isinstance(obs_id, str) or not re.fullmatch('[0-9a-f]{32}', obs_id) or obs_id != expected_id:
+        raise ValueError('Exported observation identity differs from filename')
+    if observation.get('publication_id') != plan.get('id'):
+        raise ValueError('Exported observation belongs to another publication')
+    created_at = observation.get('created_at')
+    if not isinstance(created_at, str):
+        raise ValueError('Exported observation has invalid created_at')
+    try:
+        if datetime.fromisoformat(created_at).tzinfo is None:
+            raise ValueError('Exported observation has invalid created_at')
+    except ValueError as err:
+        raise ValueError('Exported observation has invalid created_at') from err
+    if '_commit_event_id' in observation:
+        event_id = observation.get('_commit_event_id')
+        if not isinstance(event_id, str) or not re.fullmatch('[0-9a-f]{32}', event_id):
+            raise ValueError('Invalid exported observation schema')
+    asset, observed, _ = validate_observation_payload(observation, plan, plan_hash, now_utc=now_utc)
+    expected_verdict = gate_result(asset, observation['gate'], observation['facts'], observation['source'])
+    if observation.get('verdict') != expected_verdict:
+        raise ValueError('Exported observation verdict differs from observation facts')
+    return observation, observed
+
+
+def validate_exported_approval(expected_id, approval, plan, plan_hash):
+    """Validate a sanitized exported upload approval record against the publication plan."""
+    if not isinstance(approval, dict) or set(approval) != EXPORTED_APPROVAL_FIELDS:
+        raise ValueError('Invalid exported upload approval')
+    if type(approval.get('schema_version')) is not int or approval['schema_version'] != 1:
+        raise ValueError('Invalid exported upload approval')
+    app_id = approval.get('id')
+    if not isinstance(app_id, str) or not re.fullmatch('[0-9a-f]{32}', app_id) or app_id != expected_id:
+        raise ValueError('Invalid exported upload approval')
+    created_at = approval.get('created_at')
+    if not isinstance(created_at, str):
+        raise ValueError('Invalid exported upload approval')
+    try:
+        if datetime.fromisoformat(created_at).tzinfo is None:
+            raise ValueError('Invalid exported upload approval')
+    except ValueError as err:
+        raise ValueError('Invalid exported upload approval') from err
+    actor = approval.get('actor')
+    auth_sha = approval.get('authorization_reference_sha256')
+    if (approval.get('stage') != 'upload'
+            or not isinstance(actor, str) or not actor.strip()
+            or approval.get('publication_id') != plan.get('id')
+            or approval.get('plan_sha256') != plan_hash
+            or approval.get('target') != plan.get('target')
+            or not isinstance(auth_sha, str) or not re.fullmatch('[0-9a-f]{64}', auth_sha)):
+        raise ValueError('Invalid exported upload approval')
+    return approval
+
+
+def reduce_observation_supersession(observations):
+    """Resolve valid acyclic supersession edges while preserving observations whose supersession is invalid."""
+    errors = []
+    obs_by_id = {}
+    dt_by_id = {}
+    for item in observations:
+        oid = item.get('id') if isinstance(item, dict) else None
+        if not isinstance(oid, str) or not oid or oid in obs_by_id:
+            errors.append(f"Exported observation {oid or 'observation'} has duplicate or invalid identity")
+            continue
+        try:
+            obs_dt = datetime.fromisoformat(item['observed_at'])
+        except (KeyError, TypeError, ValueError):
+            errors.append(f'Exported observation {oid} has invalid observed_at')
+            continue
+        obs_by_id[oid] = item
+        dt_by_id[oid] = obs_dt
+
+    valid_edges = {}
+    for oid, item in obs_by_id.items():
+        raw_supersedes = item.get('supersedes', [])
+        if (not isinstance(raw_supersedes, list)
+                or any(not isinstance(sid, str) or not sid for sid in raw_supersedes)
+                or len(set(raw_supersedes)) != len(raw_supersedes)):
+            errors.append(f'Exported observation {oid} has invalid supersedes list')
+            valid_edges[oid] = []
+            continue
+        edge_ok = True
+        for sid in raw_supersedes:
+            if sid == oid:
+                errors.append(f'Exported observation {oid} supersession cannot reference itself')
+                edge_ok = False
+                break
+            prior = obs_by_id.get(sid)
+            if (prior is None
+                    or prior.get('artifact_id') != item.get('artifact_id')
+                    or prior.get('gate') != item.get('gate')
+                    or prior.get('plan_sha256') != item.get('plan_sha256')
+                    or prior.get('publication_id') != item.get('publication_id')):
+                errors.append(f'Exported observation {oid} supersession crosses observation scope')
+                edge_ok = False
+                break
+            if dt_by_id[sid] > dt_by_id[oid]:
+                errors.append(f'Exported observation {oid} supersession cannot use an older observation')
+                edge_ok = False
+                break
+        valid_edges[oid] = list(raw_supersedes) if edge_ok else []
+
+    state = {}  # 0/absent=unvisited, 1=visiting, 2=visited
+    cyclic_nodes = set()
+    for start in obs_by_id:
+        if state.get(start):
+            continue
+        stack = [(start, iter(valid_edges.get(start, [])))]
+        path = [start]
+        path_index = {start: 0}
+        state[start] = 1
+        while stack:
+            node, children = stack[-1]
+            try:
+                nxt = next(children)
+            except StopIteration:
+                stack.pop()
+                path.pop()
+                path_index.pop(node, None)
+                state[node] = 2
+                continue
+            nxt_state = state.get(nxt, 0)
+            if nxt_state == 0:
+                state[nxt] = 1
+                path_index[nxt] = len(path)
+                path.append(nxt)
+                stack.append((nxt, iter(valid_edges.get(nxt, []))))
+            elif nxt_state == 1:
+                cyclic_nodes.update(path[path_index[nxt]:])
+    for cid in sorted(cyclic_nodes):
+        errors.append(f'Exported observation {cid} supersession contains a cycle')
+
+    superseded = {
+        sid
+        for oid, sids in valid_edges.items()
+        if oid not in cyclic_nodes
+        for sid in sids
+    }
+    return [item for item in observations if item.get('id') not in superseded], errors
+
+
 class ObservationOperations:
     def _find_identical_observation(self, publication_id, observation):
         allowed = {'plan_sha256', 'target', 'artifact_id', 'remote_id', 'gate', 'source',
@@ -263,28 +472,8 @@ class ObservationOperations:
         with self.transaction():
             plan = self._read('publications', publication_id, 'plan')
             plan_hash = hashlib.sha256(canonical(plan)).hexdigest()
-            if observation['plan_sha256'] != plan_hash or observation['target'] != plan['target']:
-                raise ValueError('Observation scope differs from publication plan')
-            asset = next((a for a in plan['assets'] if a['artifact_id'] == observation['artifact_id']), None)
+            asset, observed, supersedes = validate_observation_payload(observation, plan, plan_hash)
             gate = observation['gate']; source = observation['source']; facts = observation['facts']
-            if not asset or gate not in requirements(asset) or source not in SOURCES:
-                raise ValueError('Observation artifact, gate or source is outside scope')
-            for key in ('remote_id', 'evidence_reference'):
-                value = observation[key]
-                if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,256}', value) or value.lower().startswith(('/', 'file:', 'http:', 'https:')):
-                    raise ValueError('Observation references must be sanitized executor identities')
-            validate_observation_facts(gate, facts)
-            observed_at = observation['observed_at']
-            if not isinstance(observed_at, str):
-                raise ValueError('Observation time must be an ISO-8601 string')
-            observed = datetime.fromisoformat(observed_at)
-            if observed.tzinfo is None or observed > datetime.now(timezone.utc) + timedelta(minutes=5):
-                raise ValueError('Observation time must be timezone-aware and not in the future')
-            supersedes = observation.get('supersedes', [])
-            if (not isinstance(supersedes, list)
-                    or any(not isinstance(identity, str) or not identity for identity in supersedes)
-                    or len(set(supersedes)) != len(supersedes)):
-                raise ValueError('Supersession requires unique observation identities')
             for identity in supersedes:
                 try:
                     prior = self._read('remote-observations', identity)
@@ -430,8 +619,7 @@ class ObservationOperations:
         observations = [self._read('remote-observations', path.stem)
                         for path in (self.paths.workspace / 'records/remote-observations').glob('*.json')]
         observations = [o for o in observations if o['publication_id'] == publication_id]
-        superseded = {identity for item in observations for identity in item['supersedes']}
-        active = [o for o in observations if o['id'] not in superseded]
+        active, sup_errors = reduce_observation_supersession(observations)
         gates = evaluate_publication_gates(plan['assets'], active, max_age_seconds=max_age_seconds)
         approvals = self._approval_status_records()
         approved = any(not errors and self._upload_approval_matches(a, plan, plan_hash) for a, errors in approvals)
@@ -451,8 +639,8 @@ class ObservationOperations:
         except (ValueError, OSError):
             pass
         statuses = {item['status'] for item in gates}
-        status = ('CONFLICT' if 'CONFLICT' in statuses else 'FAIL' if 'FAIL' in statuses
-                  else 'FAIL' if not archive_verified or not retrieval_verified
+        status = ('CONFLICT' if 'CONFLICT' in statuses
+                  else 'FAIL' if 'FAIL' in statuses or not archive_verified or not retrieval_verified or sup_errors
                   else 'PASS' if statuses == {'PASS'} and approved else 'UNKNOWN')
         return {'publication_id': publication_id, 'delivery_id': plan['delivery_id'], 'status': status,
                 'remote_verified': status == 'PASS', 'remote_write': False, 'gates': gates,

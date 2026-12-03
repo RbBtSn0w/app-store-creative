@@ -207,11 +207,17 @@ def committed_archive(root, package, commit, manifest, archive_path=None):
 
 def inspect_portable_publication(project_root, publication_dir, *, max_age_seconds=86400, archive_root_error: str | None = None):
     """Inspect a committed portable publication directory without requiring the producer workspace."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
     from configuration_layers import _read_regular
     from delivery_lifecycle import relative_name, verify_archive
     from record_primitives import canonical
-    from remote_observations import FACTS, SOURCES, evaluate_publication_gates, validate_observation_facts
+    from remote_observations import (
+        evaluate_publication_gates,
+        reduce_observation_supersession,
+        validate_exported_approval,
+        validate_exported_observation,
+    )
+    from storage_git_policy import git_environment
 
     root = Path(project_root).resolve()
     pub_dir = Path(publication_dir)
@@ -221,6 +227,10 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
     if not plan_file.is_file():
         raise ValueError('Portable publication plan.json is missing')
     plan = json.loads(_read_regular(plan_file))
+    if (not isinstance(plan, dict)
+            or not isinstance(plan.get('assets'), list)
+            or not isinstance(plan.get('target'), dict)):
+        raise ValueError('Portable publication plan has invalid structure')
     plan_hash = hashlib.sha256(canonical(plan)).hexdigest()
     publication_id = plan.get('id')
     if not isinstance(publication_id, str) or not publication_id:
@@ -301,98 +311,43 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
 
         if isinstance(archive_commit, str) and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', archive_commit):
             cat = subprocess.run(['git', '-C', str(root), 'cat-file', '-e', f'{archive_commit}^{{commit}}'],
-                                 capture_output=True)
+                                 capture_output=True, env=git_environment())
             archive_commit_present = (cat.returncode == 0)
 
-    # Check exported sanitized upload approvals.
+    # Check exported sanitized upload approvals through shared contract validation.
     approvals = []
     approvals_dir = pub_dir / 'approvals'
+    if approvals_dir.is_symlink():
+        raise ValueError('Portable publication approvals directory cannot be symlinked')
     if approvals_dir.is_dir():
         for app_path in sorted(approvals_dir.glob('*.json')):
-            item = json.loads(_read_regular(app_path))
-            if (item.get('stage') == 'upload'
-                    and item.get('publication_id') == publication_id
-                    and item.get('plan_sha256') == plan_hash
-                    and item.get('target') == plan.get('target')
-                    and isinstance(item.get('authorization_reference_sha256'), str)
-                    and re.fullmatch(r'[0-9a-f]{64}', item['authorization_reference_sha256'])):
-                approvals.append(item)
+            raw_bytes = _read_regular(app_path)
+            try:
+                item = json.loads(raw_bytes)
+                approvals.append(validate_exported_approval(app_path.stem, item, plan, plan_hash))
+            except ValueError as err:
+                errors.append(f'Exported approval {app_path.name}: {err}')
 
-    # Reduce exported observations.
-    raw_obs = []
+    # Validate exported observations against the shared contract and reduce supersession as a strict DAG.
+    valid_obs = []
     obs_dir = pub_dir / 'observations'
-    cutoff_future = datetime.now(timezone.utc) + timedelta(minutes=5)
+    if obs_dir.is_symlink():
+        raise ValueError('Portable publication observations directory cannot be symlinked')
+    now_utc = datetime.now(timezone.utc)
     if obs_dir.is_dir():
         for obs_path in sorted(obs_dir.glob('*.json')):
-            obs = json.loads(_read_regular(obs_path))
-            if not isinstance(obs, dict):
-                errors.append(f'Exported observation {obs_path.name} must be a JSON object')
-                continue
-            if obs.get('publication_id') == publication_id and obs.get('plan_sha256') == plan_hash:
-                label = obs.get('id') or obs_path.name
-                if obs.get('target') != plan.get('target'):
-                    errors.append(f'Exported observation {label} target differs from publication plan')
-                    continue
-                gate = obs.get('gate')
-                if not isinstance(gate, str) or gate not in FACTS:
-                    errors.append(f'Exported observation {label} has unknown gate')
-                    continue
-                source = obs.get('source')
-                if not isinstance(source, str) or source not in SOURCES:
-                    errors.append(f'Exported observation {label} has unknown source')
-                    continue
-                try:
-                    validate_observation_facts(gate, obs.get('facts'))
-                except ValueError as err:
-                    errors.append(f'Exported observation {label} has invalid facts: {err}')
-                    continue
-                observed_at = obs.get('observed_at')
-                if not isinstance(observed_at, str):
-                    errors.append(f'Exported observation {label} has invalid observed_at')
-                    continue
-                try:
-                    observed_dt = datetime.fromisoformat(observed_at)
-                except ValueError:
-                    errors.append(f'Exported observation {label} has invalid observed_at')
-                    continue
-                if observed_dt.tzinfo is None or observed_dt > cutoff_future:
-                    errors.append(
-                        f'Exported observation {label} observed_at must be timezone-aware and not in the future'
-                    )
-                    continue
-                raw_obs.append(obs)
-    obs_by_id = {item['id']: item for item in raw_obs if isinstance(item.get('id'), str) and item['id']}
-    superseded = set()
-    valid_obs = []
-    for item in raw_obs:
-        label = item.get('id') or 'observation'
-        item_supersedes = item.get('supersedes', [])
-        if (not isinstance(item_supersedes, list)
-                or any(not isinstance(sid, str) or not sid for sid in item_supersedes)
-                or len(set(item_supersedes)) != len(item_supersedes)):
-            errors.append(f'Exported observation {label} has invalid supersedes list')
-            continue
-        item_dt = datetime.fromisoformat(item['observed_at'])
-        scope_ok = True
-        for sid in item_supersedes:
-            prior = obs_by_id.get(sid)
-            if (prior is None
-                    or prior.get('artifact_id') != item.get('artifact_id')
-                    or prior.get('gate') != item.get('gate')
-                    or prior.get('plan_sha256') != item.get('plan_sha256')
-                    or prior.get('publication_id') != item.get('publication_id')):
-                errors.append(f'Exported observation {label} supersession crosses observation scope')
-                scope_ok = False
-                break
-            if datetime.fromisoformat(prior['observed_at']) > item_dt:
-                errors.append(f'Exported observation {label} supersession cannot use an older observation')
-                scope_ok = False
-                break
-        if not scope_ok:
-            continue
-        superseded.update(item_supersedes)
-        valid_obs.append(item)
-    active = [o for o in valid_obs if o.get('id') not in superseded]
+            raw_bytes = _read_regular(obs_path)
+            try:
+                obs = json.loads(raw_bytes)
+                validated, _ = validate_exported_observation(
+                    obs_path.stem, obs, plan, plan_hash, now_utc=now_utc
+                )
+                valid_obs.append(validated)
+            except ValueError as err:
+                errors.append(f'Exported observation {obs_path.name}: {err}')
+
+    active, sup_errors = reduce_observation_supersession(valid_obs)
+    errors.extend(sup_errors)
     gates = evaluate_publication_gates(plan.get('assets', []), active, max_age_seconds=max_age_seconds)
 
     statuses = {g['status'] for g in gates}
@@ -400,7 +355,7 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
     approved = bool(approvals)
     if 'CONFLICT' in statuses:
         overall = 'CONFLICT'
-    elif 'FAIL' in statuses or not archive_ok:
+    elif 'FAIL' in statuses or not archive_ok or errors:
         overall = 'FAIL'
     elif statuses == {'PASS'} and approved and content_verified:
         overall = 'PASS'
@@ -448,11 +403,12 @@ class PublicationOperations:
                 }
         has_workspace = bool(by_id)
         if self.paths.publications.is_dir():
+            from configuration_layers import _read_regular
             for plan_file in sorted(self.paths.publications.glob('*/plan.json')):
                 try:
-                    data = json.loads(plan_file.read_text())
-                    pid = data.get('id')
-                    if pid and pid not in by_id:
+                    data = json.loads(_read_regular(plan_file))
+                    pid = data.get('id') if isinstance(data, dict) else None
+                    if isinstance(pid, str) and pid and pid not in by_id:
                         by_id[pid] = {
                             'id': pid,
                             'created_at': data.get('created_at'),

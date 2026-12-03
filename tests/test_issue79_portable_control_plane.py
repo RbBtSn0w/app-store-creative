@@ -886,7 +886,7 @@ class Issue79PortableControlPlaneTests(unittest.TestCase):
                         doc["facts"] = {"media_verified": 1}
                         obs_file.write_bytes(lifecycle.canonical(doc))
                 int_inspected = publication_lifecycle.inspect_portable_publication(repo, int_fact_dir)
-                self.assertEqual(int_inspected["status"], "UNKNOWN", int_inspected)
+                self.assertEqual(int_inspected["status"], "FAIL", int_inspected)
                 self.assertFalse(int_inspected["remote_verified"])
                 self.assertTrue(
                     any("invalid facts" in err for err in int_inspected["errors"]),
@@ -972,6 +972,228 @@ class Issue79PortableControlPlaneTests(unittest.TestCase):
                         sym_con_repo,
                         directives_json=json.dumps({"card_id": "01-hero", "patch": {"headline": "x"}}),
                     )
+            finally:
+                if old_env is None:
+                    os.environ.pop("CREATIVE_STATE_DIR", None)
+                else:
+                    os.environ["CREATIVE_STATE_DIR"] = old_env
+
+    def test_supersession_dag_cycles_self_supersession_and_fail_closed_portable_integrity(self):
+        import shutil
+        from datetime import timedelta
+        import publication_lifecycle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo = base / "repo"
+            repo.mkdir()
+            (repo / ".creative").mkdir()
+            (repo / "captures").mkdir()
+            create_mock_png(repo / "captures/mac.png", 2880, 1800)
+
+            cfg = self._consolidated_config()
+            cfg["archivePolicy"] = {"schema_version": 1, "mediaMode": "local"}
+            (repo / ".creative/config.json").write_text(json.dumps(cfg, indent=2))
+
+            old_env = os.environ.get("CREATIVE_STATE_DIR")
+            os.environ["CREATIVE_STATE_DIR"] = str(base / "state")
+            try:
+                core = lifecycle.Lifecycle.from_configuration(repo)
+                run = core.start_run({"platform": "MAC_OS", "version": "1.0.0"})
+                attempt = core.start_attempt(run["id"], "render", "test")
+                work = core.work_path(attempt["id"])
+                (work / "inputs/captures").mkdir(parents=True)
+                (work / "inputs/captures/mac.png").write_bytes((repo / "captures/mac.png").read_bytes())
+                cap_in = core.register(attempt["id"], work / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+                create_mock_png(work / "out.png", 2880, 1800)
+                shot = core.register(attempt["id"], work / "out.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/mac_16_10/01-hero.png")
+                core.finish_attempt(attempt["id"], "succeeded")
+                cand = core.select(run["id"], [shot["id"]])
+                val = core.validate_candidate(cand["id"])
+                self.assertEqual(val["status"], "PASS", val["errors"])
+                d_app = core.approve_design(cand["id"], val["id"], "owner", "msg:design")
+                delivery = core.seal(cand["id"], val["id"], d_app["id"])
+
+                target = {"app_id": "111", "bundle_id": cfg["project"]["bundleId"], "version_id": "v-mac", "platform": "MAC_OS"}
+                plan = core.plan_publication(delivery["id"], remote_target=target, local_delivery=True)
+                core.approve_upload(plan["id"], "owner", "msg:upload")
+                raw_ev = b'{"status":"COMPLETE"}'
+                ev_sha = hashlib.sha256(raw_ev).hexdigest()
+                plan_sha = hashlib.sha256(lifecycle.canonical(plan)).hexdigest()
+                shot_id = plan["assets"][0]["artifact_id"]
+                t1 = datetime.now(timezone.utc) - timedelta(seconds=30)
+                t2 = datetime.now(timezone.utc)
+                t1_iso = t1.isoformat()
+                t2_iso = t2.isoformat()
+
+                # Record passing baseline upload + media, plus failing processing superseded by passing processing
+                core.record_observation(
+                    plan["id"],
+                    {
+                        "plan_sha256": plan_sha,
+                        "target": target,
+                        "artifact_id": shot_id,
+                        "remote_id": "remote-shot-1",
+                        "gate": "upload",
+                        "source": "asc-cli",
+                        "observed_at": t1_iso,
+                        "evidence_reference": "asc:upload:1",
+                        "evidence_sha256": ev_sha,
+                        "facts": {"found": True, "source_checksum": plan["assets"][0]["source_checksum"]},
+                    },
+                    raw_ev,
+                )
+                core.record_observation(
+                    plan["id"],
+                    {
+                        "plan_sha256": plan_sha,
+                        "target": target,
+                        "artifact_id": shot_id,
+                        "remote_id": "remote-shot-1",
+                        "gate": "media",
+                        "source": "human-review",
+                        "observed_at": t1_iso,
+                        "evidence_reference": "asc:media:1",
+                        "evidence_sha256": ev_sha,
+                        "facts": {"media_verified": True, "image_width": 2880, "image_height": 1800},
+                    },
+                    raw_ev,
+                )
+                proc_fail_1 = core.record_observation(
+                    plan["id"],
+                    {
+                        "plan_sha256": plan_sha,
+                        "target": target,
+                        "artifact_id": shot_id,
+                        "remote_id": "remote-shot-1",
+                        "gate": "processing",
+                        "source": "asc-cli",
+                        "observed_at": t1_iso,
+                        "evidence_reference": "asc:proc:fail1",
+                        "evidence_sha256": ev_sha,
+                        "facts": {"processing_state": "FAILED"},
+                    },
+                    raw_ev,
+                )
+                proc_fail_2 = core.record_observation(
+                    plan["id"],
+                    {
+                        "plan_sha256": plan_sha,
+                        "target": target,
+                        "artifact_id": shot_id,
+                        "remote_id": "remote-shot-1",
+                        "gate": "processing",
+                        "source": "asc-cli",
+                        "observed_at": t1_iso,
+                        "evidence_reference": "asc:proc:fail2",
+                        "evidence_sha256": ev_sha,
+                        "facts": {"processing_state": "FAILED"},
+                    },
+                    raw_ev,
+                )
+                core.record_observation(
+                    plan["id"],
+                    {
+                        "plan_sha256": plan_sha,
+                        "target": target,
+                        "artifact_id": shot_id,
+                        "remote_id": "remote-shot-1",
+                        "gate": "processing",
+                        "source": "asc-cli",
+                        "observed_at": t2_iso,
+                        "evidence_reference": "asc:proc:pass",
+                        "evidence_sha256": ev_sha,
+                        "facts": {"processing_state": "COMPLETE"},
+                        "supersedes": [proc_fail_1["id"], proc_fail_2["id"]],
+                    },
+                    raw_ev,
+                )
+                core.export_publication(plan["id"], write=True)
+
+                # 1) Valid acyclic supersession passes with zero errors
+                ok_pub = base / "ok-acyclic-pub"
+                shutil.copytree(core.paths.publications / plan["id"], ok_pub)
+                ok_res = publication_lifecycle.inspect_portable_publication(repo, ok_pub)
+                self.assertEqual(ok_res["status"], "PASS", ok_res)
+                self.assertTrue(ok_res["remote_verified"])
+                self.assertEqual(ok_res["errors"], [])
+
+                # 2) Self-superseding failing observation alongside passing observation -> CONFLICT + error
+                self_pub = base / "self-supersede-pub"
+                shutil.copytree(core.paths.publications / plan["id"], self_pub)
+                for obs_file in sorted((self_pub / "observations").glob("*.json")):
+                    doc = json.loads(obs_file.read_text())
+                    if doc["gate"] == "processing" and doc["facts"] == {"processing_state": "COMPLETE"}:
+                        doc["supersedes"] = [proc_fail_2["id"]]
+                        obs_file.write_bytes(lifecycle.canonical(doc))
+                    elif doc["id"] == proc_fail_1["id"]:
+                        doc["supersedes"] = [proc_fail_1["id"]]
+                        obs_file.write_bytes(lifecycle.canonical(doc))
+                self_res = publication_lifecycle.inspect_portable_publication(repo, self_pub)
+                self.assertEqual(self_res["status"], "CONFLICT", self_res)
+                self.assertFalse(self_res["remote_verified"])
+                self.assertTrue(any("cannot reference itself" in err for err in self_res["errors"]), self_res["errors"])
+
+                # 3) Mutual 2-cycle at identical timestamps -> CONFLICT + cycle error
+                cycle_pub = base / "cycle-supersede-pub"
+                shutil.copytree(core.paths.publications / plan["id"], cycle_pub)
+                for obs_file in sorted((cycle_pub / "observations").glob("*.json")):
+                    doc = json.loads(obs_file.read_text())
+                    if doc["gate"] == "processing" and doc["facts"] == {"processing_state": "COMPLETE"}:
+                        doc["supersedes"] = []
+                        obs_file.write_bytes(lifecycle.canonical(doc))
+                    elif doc["id"] == proc_fail_1["id"]:
+                        doc["supersedes"] = [proc_fail_2["id"]]
+                        obs_file.write_bytes(lifecycle.canonical(doc))
+                    elif doc["id"] == proc_fail_2["id"]:
+                        doc["supersedes"] = [proc_fail_1["id"]]
+                        obs_file.write_bytes(lifecycle.canonical(doc))
+                cycle_res = publication_lifecycle.inspect_portable_publication(repo, cycle_pub)
+                self.assertEqual(cycle_res["status"], "CONFLICT", cycle_res)
+                self.assertFalse(cycle_res["remote_verified"])
+                self.assertTrue(any("cycle" in err for err in cycle_res["errors"]), cycle_res["errors"])
+
+                # 4) Tampered observation (verdict mismatch) fails closed even when valid passing observations exist
+                tamper_obs_pub = base / "tamper-obs-pub"
+                shutil.copytree(core.paths.publications / plan["id"], tamper_obs_pub)
+                proc_fail_1_path = tamper_obs_pub / "observations" / f"{proc_fail_1['id']}.json"
+                tampered_obs = json.loads(proc_fail_1_path.read_text())
+                tampered_obs["verdict"] = "PASS"
+                proc_fail_1_path.write_bytes(lifecycle.canonical(tampered_obs))
+                tamper_obs_res = publication_lifecycle.inspect_portable_publication(repo, tamper_obs_pub)
+                self.assertEqual(tamper_obs_res["status"], "CONFLICT", tamper_obs_res)
+                self.assertFalse(tamper_obs_res["remote_verified"])
+                self.assertTrue(
+                    any("verdict differs" in err for err in tamper_obs_res["errors"]),
+                    tamper_obs_res["errors"],
+                )
+
+                # Extra corrupted observation file alongside an otherwise all-PASS gate set still fails closed
+                extra_bad_pub = base / "extra-bad-obs-pub"
+                shutil.copytree(core.paths.publications / plan["id"], extra_bad_pub)
+                (extra_bad_pub / "observations" / f"{'a' * 32}.json").write_text('{"id": "tampered"}')
+                extra_bad_res = publication_lifecycle.inspect_portable_publication(repo, extra_bad_pub)
+                self.assertEqual(extra_bad_res["status"], "FAIL", extra_bad_res)
+                self.assertFalse(extra_bad_res["remote_verified"])
+                self.assertTrue(
+                    any("Invalid exported observation schema" in err for err in extra_bad_res["errors"]),
+                    extra_bad_res["errors"],
+                )
+
+                # 5) Tampered exported approval (leaked raw authorization_reference) fails closed
+                tamper_app_pub = base / "tamper-app-pub"
+                shutil.copytree(core.paths.publications / plan["id"], tamper_app_pub)
+                app_file = next((tamper_app_pub / "approvals").glob("*.json"))
+                tampered_app = json.loads(app_file.read_text())
+                tampered_app["authorization_reference"] = "raw-secret-ref"
+                app_file.write_bytes(lifecycle.canonical(tampered_app))
+                tamper_app_res = publication_lifecycle.inspect_portable_publication(repo, tamper_app_pub)
+                self.assertEqual(tamper_app_res["status"], "FAIL", tamper_app_res)
+                self.assertFalse(tamper_app_res["remote_verified"])
+                self.assertTrue(
+                    any("Invalid exported upload approval" in err for err in tamper_app_res["errors"]),
+                    tamper_app_res["errors"],
+                )
             finally:
                 if old_env is None:
                     os.environ.pop("CREATIVE_STATE_DIR", None)
