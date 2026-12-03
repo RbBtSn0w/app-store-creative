@@ -644,3 +644,136 @@ class Issue79PortableControlPlaneTests(unittest.TestCase):
                     os.environ.pop("CREATIVE_STATE_DIR", None)
                 else:
                     os.environ["CREATIVE_STATE_DIR"] = old_env
+
+    def test_unresolved_workspace_authority_parity_and_tampered_portable_assets_or_supersession_rejected(self):
+        import shutil
+        import publication_lifecycle
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            # Verify unresolved parent (e.g. /var/folders/... on macOS) matches resolved authority
+            raw_root = Path(raw_tmp)
+            res_root = raw_root.resolve()
+            (res_root / "captures").mkdir(parents=True)
+            create_mock_png(res_root / "captures/mac.png", 2880, 1800)
+            cfg = self._consolidated_config()
+            cfg["archivePolicy"] = {"schema_version": 1, "mediaMode": "local"}
+            (res_root / "creative.config.json").write_text(json.dumps(cfg))
+
+            core_raw = lifecycle.Lifecycle(raw_root, cfg, raw_root / "creative.config.json")
+            core_resolved = lifecycle.Lifecycle.from_configuration(res_root, res_root / "creative.config.json")
+            self.assertEqual(core_raw.config_path, core_resolved.config_path)
+            with core_raw.transaction():
+                pass
+            with core_resolved.transaction():
+                pass
+
+            # Symlink config still rejected in direct Lifecycle(...)
+            sym_cfg = res_root / "sym.json"
+            sym_cfg.symlink_to(res_root / "creative.config.json")
+            with self.assertRaisesRegex(ValueError, "regular file without symlinks"):
+                lifecycle.Lifecycle(res_root, cfg, sym_cfg)
+
+            # Build real sealed portable publication to test asset tamper and cross-gate supersession
+            run = core_resolved.start_run({"platform": "MAC_OS", "version": "1.0.0"})
+            attempt = core_resolved.start_attempt(run["id"], "render", "test")
+            work = core_resolved.work_path(attempt["id"])
+            (work / "inputs/captures").mkdir(parents=True)
+            (work / "inputs/captures/mac.png").write_bytes((res_root / "captures/mac.png").read_bytes())
+            cap_in = core_resolved.register(attempt["id"], work / "inputs/captures/mac.png", "capture", logical_path="captures/mac.png")
+            create_mock_png(work / "out.png", 2880, 1800)
+            shot = core_resolved.register(attempt["id"], work / "out.png", "screenshot", inputs=[cap_in["id"]], logical_path="en-US/mac_16_10/01-hero.png")
+            core_resolved.finish_attempt(attempt["id"], "succeeded")
+            cand = core_resolved.select(run["id"], [shot["id"]])
+            val = core_resolved.validate_candidate(cand["id"])
+            self.assertEqual(val["status"], "PASS", val["errors"])
+            d_app = core_resolved.approve_design(cand["id"], val["id"], "owner", "msg:design")
+            delivery = core_resolved.seal(cand["id"], val["id"], d_app["id"])
+
+            target = {"app_id": "111", "bundle_id": cfg["project"]["bundleId"], "version_id": "v-mac", "platform": "MAC_OS"}
+            plan = core_resolved.plan_publication(delivery["id"], remote_target=target, local_delivery=True)
+            core_resolved.approve_upload(plan["id"], "owner", "msg:upload")
+            raw_ev = b'{"status":"OK"}'
+            ev_sha = hashlib.sha256(raw_ev).hexdigest()
+            plan_sha = hashlib.sha256(lifecycle.canonical(plan)).hexdigest()
+            shot_id = plan["assets"][0]["artifact_id"]
+            now_iso = datetime.now(timezone.utc).isoformat()
+            media_fail = core_resolved.record_observation(
+                plan["id"],
+                {
+                    "plan_sha256": plan_sha,
+                    "target": target,
+                    "artifact_id": shot_id,
+                    "remote_id": "remote-shot-1",
+                    "gate": "media",
+                    "source": "human-review",
+                    "observed_at": now_iso,
+                    "evidence_reference": "asc:media:fail",
+                    "evidence_sha256": ev_sha,
+                    "facts": {"media_verified": False},
+                },
+                raw_ev,
+            )
+            for gate, facts in (
+                ("upload", {"found": True, "source_checksum": plan["assets"][0]["source_checksum"]}),
+                ("processing", {"processing_state": "COMPLETE"}),
+            ):
+                core_resolved.record_observation(
+                    plan["id"],
+                    {
+                        "plan_sha256": plan_sha,
+                        "target": target,
+                        "artifact_id": shot_id,
+                        "remote_id": "remote-shot-1",
+                        "gate": gate,
+                        "source": "asc-cli",
+                        "observed_at": now_iso,
+                        "evidence_reference": f"asc:{gate}:1",
+                        "evidence_sha256": ev_sha,
+                        "facts": facts,
+                    },
+                    raw_ev,
+                )
+            core_resolved.export_publication(plan["id"], write=True)
+
+            # 2) Cross-gate supersession in portable observations must be rejected (cannot hide media failure)
+            cross_dir = res_root / "cross-gate-pub"
+            shutil.copytree(core_resolved.paths.publications / plan["id"], cross_dir)
+            for obs_file in sorted((cross_dir / "observations").glob("*.json")):
+                doc = json.loads(obs_file.read_text())
+                if doc.get("gate") == "processing":
+                    doc["supersedes"] = [media_fail["id"]]
+                    obs_file.write_bytes(lifecycle.canonical(doc))
+            cross_inspected = publication_lifecycle.inspect_portable_publication(res_root, cross_dir)
+            self.assertNotEqual(cross_inspected["status"], "PASS")
+            self.assertFalse(cross_inspected["remote_verified"])
+            self.assertTrue(
+                any("supersession crosses observation scope" in err for err in cross_inspected["errors"]),
+                cross_inspected["errors"],
+            )
+
+            # 3) Tampered plan assets with re-hashed plan_sha256 across approvals & observations must fail content check
+            asset_dir = res_root / "tampered-assets-pub"
+            shutil.copytree(core_resolved.paths.publications / plan["id"], asset_dir)
+            tampered_plan = json.loads((asset_dir / "plan.json").read_text())
+            bogus_csum = "f" * 32
+            tampered_plan["assets"][0]["source_checksum"] = bogus_csum
+            (asset_dir / "plan.json").write_bytes(lifecycle.canonical(tampered_plan))
+            tampered_plan_sha = hashlib.sha256(lifecycle.canonical(tampered_plan)).hexdigest()
+            for app_file in sorted((asset_dir / "approvals").glob("*.json")):
+                doc = json.loads(app_file.read_text())
+                doc["plan_sha256"] = tampered_plan_sha
+                app_file.write_bytes(lifecycle.canonical(doc))
+            for obs_file in sorted((asset_dir / "observations").glob("*.json")):
+                doc = json.loads(obs_file.read_text())
+                doc["plan_sha256"] = tampered_plan_sha
+                if doc.get("gate") == "upload":
+                    doc["facts"]["source_checksum"] = bogus_csum
+                elif doc.get("gate") == "media":
+                    doc["facts"] = {"media_verified": True, "image_width": 2880, "image_height": 1800}
+                obs_file.write_bytes(lifecycle.canonical(doc))
+            tampered_inspected = publication_lifecycle.inspect_portable_publication(res_root, asset_dir)
+            self.assertFalse(tampered_inspected["content_verified"])
+            self.assertEqual(tampered_inspected["status"], "FAIL")
+            self.assertTrue(
+                any("Publication assets differ from sealed archive" in err for err in tampered_inspected["errors"]),
+                tampered_inspected["errors"],
+            )

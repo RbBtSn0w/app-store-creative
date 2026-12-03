@@ -244,20 +244,50 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
         if media_mode == 'external':
             descriptor_file = archive_path / 'external.json'
             manifest_file = archive_path / 'archive' / 'manifest.json'
+            recipe_file = archive_path / 'archive' / 'recipe' / 'config.json'
             if descriptor_file.is_file() and manifest_file.is_file():
-                desc_sha = hashlib.sha256(_read_regular(descriptor_file)).hexdigest()
-                man_sha = hashlib.sha256(_read_regular(manifest_file)).hexdigest()
-                if desc_sha == plan.get('descriptor_sha256') and man_sha == plan.get('manifest_sha256'):
-                    descriptor_verified = True
-                else:
-                    errors.append('Committed external descriptor or manifest differs from plan')
+                try:
+                    desc_sha = hashlib.sha256(_read_regular(descriptor_file)).hexdigest()
+                    man_sha = hashlib.sha256(_read_regular(manifest_file)).hexdigest()
+                    if desc_sha != plan.get('descriptor_sha256') or man_sha != plan.get('manifest_sha256'):
+                        errors.append('Committed external descriptor or manifest differs from plan')
+                    else:
+                        manifest = json.loads(_read_regular(manifest_file))
+                        config_record = next((item for item in manifest.get('files', [])
+                                              if item.get('path') == 'recipe/config.json'), None)
+                        if (not recipe_file.is_file() or not config_record
+                                or hashlib.sha256(_read_regular(recipe_file)).hexdigest() != config_record.get('sha256')):
+                            errors.append('Committed external recipe differs from sealed archive')
+                        else:
+                            recipe_cfg = json.loads(_read_regular(recipe_file))
+                            expected_assets = publication_assets(manifest, recipe_cfg, target=plan.get('target'))
+                            actual_assets = plan.get('assets')
+                            if (not isinstance(actual_assets, list)
+                                    or any(not isinstance(asset, dict)
+                                           or not isinstance(asset.get('source_checksum'), str)
+                                           or not re.fullmatch('[0-9a-f]{32}', asset['source_checksum'])
+                                           for asset in actual_assets)
+                                    or [{key: value for key, value in asset.items() if key != 'source_checksum'}
+                                        for asset in actual_assets] != expected_assets):
+                                errors.append('External publication assets differ from sealed archive')
+                            else:
+                                descriptor_verified = True
+                except (ValueError, OSError) as err:
+                    errors.append(str(err))
             else:
                 errors.append('Committed external descriptor is missing')
         else:
             if (archive_path / 'manifest.json').is_file():
                 try:
                     verify_archive(archive_path, plan.get('manifest_sha256'))
-                    content_verified = True
+                    manifest = json.loads(_read_regular(archive_path / 'manifest.json'))
+                    recipe_cfg = json.loads(_read_regular(archive_path / 'recipe' / 'config.json'))
+                    rel_prefix = archive_rel + '/' if archive_rel and not archive_rel.endswith('/') else archive_rel
+                    expected_assets = publication_assets(manifest, recipe_cfg, archive_path, rel_prefix, plan.get('target'))
+                    if plan.get('assets') != expected_assets:
+                        errors.append('Publication assets differ from sealed archive')
+                    else:
+                        content_verified = True
                 except (ValueError, OSError) as err:
                     errors.append(str(err))
             else:
@@ -308,8 +338,38 @@ def inspect_portable_publication(project_root, publication_dir, *, max_age_secon
                     )
                     continue
                 raw_obs.append(obs)
-    superseded = {identity for item in raw_obs for identity in item.get('supersedes', [])}
-    active = [o for o in raw_obs if o.get('id') not in superseded]
+    obs_by_id = {item['id']: item for item in raw_obs if isinstance(item.get('id'), str) and item['id']}
+    superseded = set()
+    valid_obs = []
+    for item in raw_obs:
+        label = item.get('id') or 'observation'
+        item_supersedes = item.get('supersedes', [])
+        if (not isinstance(item_supersedes, list)
+                or any(not isinstance(sid, str) or not sid for sid in item_supersedes)
+                or len(set(item_supersedes)) != len(item_supersedes)):
+            errors.append(f'Exported observation {label} has invalid supersedes list')
+            continue
+        item_dt = datetime.fromisoformat(item['observed_at'])
+        scope_ok = True
+        for sid in item_supersedes:
+            prior = obs_by_id.get(sid)
+            if (prior is None
+                    or prior.get('artifact_id') != item.get('artifact_id')
+                    or prior.get('gate') != item.get('gate')
+                    or prior.get('plan_sha256') != item.get('plan_sha256')
+                    or prior.get('publication_id') != item.get('publication_id')):
+                errors.append(f'Exported observation {label} supersession crosses observation scope')
+                scope_ok = False
+                break
+            if datetime.fromisoformat(prior['observed_at']) > item_dt:
+                errors.append(f'Exported observation {label} supersession cannot use an older observation')
+                scope_ok = False
+                break
+        if not scope_ok:
+            continue
+        superseded.update(item_supersedes)
+        valid_obs.append(item)
+    active = [o for o in valid_obs if o.get('id') not in superseded]
     gates = evaluate_publication_gates(plan.get('assets', []), active, max_age_seconds=max_age_seconds)
 
     statuses = {g['status'] for g in gates}

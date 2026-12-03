@@ -45,7 +45,10 @@ class Lifecycle(DeliveryOperations, PublicationOperations, RetentionOperations, 
         from archive_policy import resolve as resolve_archive_policy
         self.archive_policy = resolve_archive_policy(config)
         from configuration_layers import discover_config_path, is_consolidated_config_path
-        resolved_cfg = discover_config_path(root, config_path)
+        raw_cfg = discover_config_path(root, config_path)
+        if raw_cfg.is_symlink() or raw_cfg.parent.is_symlink():
+            raise ValueError('Configuration must be a regular file without symlinks')
+        resolved_cfg = raw_cfg.resolve()
         consolidated = is_consolidated_config_path(root, resolved_cfg)
         self.paths = StoragePaths.resolve(root, config, consolidated_layout=consolidated)
         self.config = json.loads(canonical(config))
