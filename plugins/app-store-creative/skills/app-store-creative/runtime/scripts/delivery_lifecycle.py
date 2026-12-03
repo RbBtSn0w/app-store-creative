@@ -610,7 +610,8 @@ class DeliveryOperations:
                     raise ValueError('Conflicting logical artifact paths')
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.object_path(data['sha256']), target)
+            from safe_staging import clone_or_copy
+            clone_or_copy(self.object_path(data['sha256']), target)
             names.add(target)
         write_snapshot_index(recipe, {archive_inputs[data['id']]: data['sha256'] for data in closure.values()
             if data['role'] != 'render-evidence' and data['id'] not in candidate['artifacts']})

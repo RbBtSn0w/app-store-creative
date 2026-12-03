@@ -1,14 +1,45 @@
 """Descriptor-bound staging that never cleans substituted owner files."""
 from contextlib import contextmanager
+import ctypes
+import errno
 import hashlib
 import os
 from pathlib import Path
 import secrets
+import shutil
 import stat
+import sys
 
 
 def identity(info):
     return info.st_dev, info.st_ino
+
+
+def clone_or_copy(source, destination) -> str:
+    """Create a write-isolated APFS CoW clone on macOS when supported, else copy bytes."""
+    src = Path(source)
+    dst = Path(destination)
+    src_info = src.lstat()
+    if stat.S_ISLNK(src_info.st_mode) or not stat.S_ISREG(src_info.st_mode) or src.resolve() != src:
+        raise ValueError('Clone source must be a regular file without symlinks')
+    if dst.is_symlink() or dst.exists():
+        raise ValueError('Clone destination must not already exist or be a symlink')
+    if sys.platform == 'darwin':
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            clonefile = libc.clonefile
+            clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+            clonefile.restype = ctypes.c_int
+            rc = clonefile(os.fsencode(src), os.fsencode(dst), 1)  # CLONE_NOFOLLOW
+            if rc == 0:
+                return 'clonefile'
+            err = ctypes.get_errno()
+            if err not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP):
+                raise OSError(err, os.strerror(err))
+        except AttributeError:
+            pass
+    shutil.copyfile(src, dst)
+    return 'copy'
 
 
 class StagedFile:
