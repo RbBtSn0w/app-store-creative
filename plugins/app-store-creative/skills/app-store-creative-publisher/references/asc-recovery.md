@@ -59,7 +59,12 @@ After delivery, inspect the current preview resource through official ASC:
   Poll the same `/v1/appPreviews/{id}` resource with bounded, spaced reads
   instead of re-uploading.
 - Verify the returned `videoUrl` is playable, with expected duration and valid
-  video/audio streams. Report poster-image readiness separately. If modern image
+  video/audio streams. Report poster-image readiness separately. On newly uploaded
+  localizations, `previewFrameImage.image.width` / `height` may transiently stay
+  `0` immediately after `videoDeliveryState` becomes `COMPLETE`: keep the same
+  preview ID and perform bounded, spaced reads before treating zero dimensions as
+  a permanent poster failure or re-uploading, while never marking poster readiness
+  `PASS` while dimensions remain `0`. If modern image
   state is unavailable, retain that limitation; verify the acknowledged
   poster-frame timecode and inspect that interval in the approved video instead
   of indefinitely polling the deprecated image field.

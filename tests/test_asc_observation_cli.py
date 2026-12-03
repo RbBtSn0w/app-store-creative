@@ -121,3 +121,30 @@ class AscObservationCliTests(unittest.TestCase):
         self.assertFalse(output['remote_write'])
         self.assertEqual(len(output['observations']), 3)
         self.assertEqual([o['gate'] for o in output['observations']], ['upload', 'processing', 'media'])
+
+    def test_observe_cli_rejects_wrapper_and_accepts_unwrapped_items(self):
+        result, plan = self.exercise()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        wrapper_path = self.root / 'normalized.json'
+        wrapper_path.write_text(result.stdout)
+        cli = Path(__file__).parents[1] / 'plugins/app-store-creative/scripts/app_store_creative.py'
+        rejected = subprocess.run(
+            [sys.executable, str(cli), 'publication', 'observe',
+             '--repo', str(self.root), '--id', plan['id'],
+             '--observation', 'normalized.json', '--evidence', 'response.json'],
+            capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        error_output = rejected.stderr + rejected.stdout
+        self.assertIn('Invalid observation fields', error_output)
+        self.assertIn('observations', error_output)
+
+        output = json.loads(result.stdout)
+        for index, observation in enumerate(output['observations']):
+            item_name = f'observation-{index}.json'
+            (self.root / item_name).write_text(json.dumps(observation))
+            accepted = subprocess.run(
+                [sys.executable, str(cli), 'publication', 'observe',
+                 '--repo', str(self.root), '--id', plan['id'],
+                 '--observation', item_name, '--evidence', 'response.json'],
+                capture_output=True, text=True)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)

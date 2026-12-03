@@ -37,8 +37,11 @@ class GitRemoteRetrievalTests(unittest.TestCase):
         self.remote()
         self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
                  'commit', '--allow-empty', '--quiet', '-m', 'test: local only')
-        with self.assertRaisesRegex(ValueError, 'retrieval failed'):
+        with self.assertRaisesRegex(ValueError, 'retrieval failed') as raised:
             self.verify(self.git('rev-parse', 'HEAD'))
+        message = str(raised.exception)
+        self.assertIn('omit --archive-remote', message)
+        self.assertNotIn('remote.git', message)
 
     def test_publication_plan_preserves_remote_retrieval_scope(self):
         commit = self.remote()

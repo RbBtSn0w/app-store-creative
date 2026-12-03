@@ -129,7 +129,14 @@ class ObservationOperations:
         from record_primitives import canonical, identifier
         allowed = {'plan_sha256', 'target', 'artifact_id', 'remote_id', 'gate', 'source',
                    'observed_at', 'evidence_reference', 'evidence_sha256', 'facts', 'supersedes'}
-        if not isinstance(observation, dict) or set(observation) - allowed or not allowed - {'supersedes'} <= set(observation):
+        if not isinstance(observation, dict):
+            raise ValueError('Invalid observation fields')
+        if 'observations' in observation and isinstance(observation.get('observations'), list):
+            raise ValueError(
+                "Invalid observation fields: received a wrapper containing 'observations'; "
+                'pass a single item from .observations[] to publication observe'
+            )
+        if set(observation) - allowed or not allowed - {'supersedes'} <= set(observation):
             raise ValueError('Invalid observation fields')
         if (not isinstance(evidence, bytes) or not evidence
                 or not isinstance(observation['evidence_sha256'], str)

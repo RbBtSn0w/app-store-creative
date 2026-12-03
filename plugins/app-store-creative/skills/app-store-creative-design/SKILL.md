@@ -65,11 +65,13 @@ Use `deviceOffset` alongside `layout` to establish cohesive 3D perspective acros
 | `x` / `y` | `-30` ~ `+50` | Center-of-mass balancing: accommodates long headlines or bleed. |
 
 #### Recommended 5-Slide 3D Spatial Arc (Production Standard):
-1. **Slide 1 (Hero)**: `mac_native_hero` + `scale: 1.06`, `rotateX: 4` (Bold, centered, eye-level anchor).
+1. **Slide 1 (Hero)**: `mac_native_hero` + `scale: 1.01`, `rotateX: 4`, `y: 14` (Bold, centered, eye-level anchor with safe copy clearance).
 2. **Slide 2 (Core Action)**: `mac_native_left` + `scale: 1.02`, `rotate: -2`, `rotateY: 8` (Inward yaw towards copy).
 3. **Slide 3 (Depth / Proof)**: `mac_native_right` + `scale: 1.02`, `rotate: 2`, `rotateY: -8` (Counter-angle balance).
-4. **Slide 4 (Superpower / Grid)**: `mac_native_hero` + `scale: 1.04`, `y: -10` (Elevated feature showcase).
+4. **Slide 4 (Superpower / Grid)**: `mac_native_hero` + `scale: 1.01`, `y: 12` (Balanced feature showcase with headline clearance).
 5. **Slide 5 (Trust / Base)**: `mac_native_hero` + `scale: 1.0`, `rotateX: 6`, `y: 15` (Solid, grounded foundation).
+
+> **macOS Hero Overlap Guard:** With standard two-line headlines/subheadlines on `mac_native_hero`, `scale >= 1.04` or negative `y` offsets (such as `y: -10`) frequently collide with the copy region and trigger Chromium's overlap check (`Copy overlaps the device; shorten the copy or select another layout`). Keep `mac_native_hero` around `scale: 1.00`–`1.02` with `y: 10`–`16`, or switch to `mac_native_left` / `mac_native_right`.
 
 #### Background Flow & Ambient Lighting:
 - Configure `theme.background.angle` (`145°` ~ `160°`) with `connectedTrack: true` so the gradient light sweeps continuously from the top-left of Slide 1 to the bottom-right of Slide 5.

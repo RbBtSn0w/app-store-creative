@@ -25,7 +25,8 @@ Read the [managed specialist contract](../app-store-creative/references/speciali
 4. Seed stable data, locale, appearance, window/device geometry, and animation state.
 5. Capture named checkpoints after the UI reaches a verifiable ready state.
 6. Inspect every output for stale content, permission prompts, cursors, focus rings, clipping, blank surfaces, and unexpected chrome.
-7. Write a receipt listing command, environment, source revision, checkpoint-to-file mapping, dimensions, and hashes; then register the receipt and terminate the attempt.
+7. Never run `screencapture` concurrently with an active ScreenCaptureKit recording (`record_app_window.py`) on macOS, or the system purple recording indicator pill will be baked into static screenshots.
+8. Write a receipt listing command, environment, source revision, checkpoint-to-file mapping, dimensions, and hashes; then register the receipt and terminate the attempt.
 
 
 ## 24-Bit RGB (No-Alpha) Export & SwiftUI View Alignment Gate

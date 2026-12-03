@@ -30,6 +30,7 @@ class RecordingNormalizationTests(unittest.TestCase):
         original = self.raw.read_bytes(); output = self.root/'take.mov'
         result = normalize(self.plan, self.raw, output, self.tools)
         self.assertEqual(self.raw.read_bytes(), original)
+        self.assertIn('-nostdin', result['command'])
         self.assertEqual(result['native_sha256'], hashlib.sha256(original).hexdigest())
         self.assertEqual(result['output_sha256'], MediaTools.digest(output))
         probe = result['probe']; video = probe['streams'][0]
