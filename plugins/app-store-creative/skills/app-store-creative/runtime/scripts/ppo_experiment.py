@@ -146,6 +146,9 @@ def derive_treatment_config(
     base_config: dict[str, Any],
     experiment_id: str,
     treatment_id: str,
+    *,
+    repo_root: Path | None = None,
+    consolidated_layout: bool = False,
 ) -> dict[str, Any]:
     """Derive a self-contained, valid configuration for a specific experiment treatment."""
     experiments = parse_experiments(base_config)
@@ -200,8 +203,15 @@ def derive_treatment_config(
 
     # 4. Storage namespace isolation for the treatment
     storage = derived.setdefault("storage", {})
-    ws = storage.get("workspaceRoot", ".creative")
-    obj = storage.get("objectRoot", str(Path(ws) / "objects"))
+    if consolidated_layout and repo_root is not None:
+        from storage_paths import effective_storage_defaults
+        defaults = effective_storage_defaults(repo_root, consolidated_layout=True)
+        ws = storage.get("workspaceRoot", defaults["workspaceRoot"])
+        storage.setdefault("releaseRoot", defaults["releaseRoot"])
+        storage.setdefault("publicationRoot", defaults["publicationRoot"])
+    else:
+        ws = storage.get("workspaceRoot", ".creative")
+    explicit_obj = storage.get("objectRoot")
     # IDs are data, not paths; retain existing simple namespaces for compatibility.
     import re
     import hashlib
@@ -209,7 +219,7 @@ def derive_treatment_config(
     if not re.fullmatch(r"[A-Za-z0-9_-]+", namespace):
         namespace = hashlib.sha256(treatment_id.encode()).hexdigest()[:16]
     storage["workspaceRoot"] = f"{ws}-{namespace}"
-    storage["objectRoot"] = f"{obj}-{namespace}"
+    storage["objectRoot"] = f"{explicit_obj}-{namespace}" if explicit_obj is not None else f"{storage['workspaceRoot']}/objects"
     if exp.platform:
         derived.setdefault("publishing", {})["platform"] = exp.platform
 
@@ -306,6 +316,8 @@ def compile_ppo_handoff(
     baseline_delivery_id: str,
     treatment_deliveries: dict[str, str],
     output_path: Path | None = None,
+    *,
+    consolidated_layout: bool = False,
 ) -> dict[str, Any]:
     """Compile an authoritative ppo-handoff.json specification ready for ASC execution."""
     experiments = parse_experiments(base_config)
@@ -331,7 +343,7 @@ def compile_ppo_handoff(
     app_id = plat_cfg.get("appId") or publishing.get("appId") or project.get("appStoreId") or project.get("id")
 
     # Read baseline delivery details
-    release_root = StoragePaths.resolve(repo_root, base_config).releases
+    release_root = StoragePaths.resolve(repo_root, base_config, consolidated_layout=consolidated_layout).releases
     project_slug = project.get("id", "app")
     policy = base_config['experiments'][experiment_id].get('policy')
     if policy:

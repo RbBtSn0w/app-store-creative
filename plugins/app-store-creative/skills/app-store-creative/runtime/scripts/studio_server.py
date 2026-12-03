@@ -752,7 +752,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             if path == '/api/config':
                 contract.check_config(payload)
                 with contract.WRITE_LOCK:
-                    from configuration_layers import load, compose
+                    from configuration_layers import is_consolidated_config_path, load, compose
                     layers = load(self.repo_root, self.config_path) if self.config_path.exists() else None
                     current_revision = '"' + layers.revision + '"' if layers else '"missing"'
                     expected = self.headers.get('If-Match')
@@ -763,7 +763,13 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                         self._json({"ok": False, "error": "Project or host-local configuration changed. Reload or keep your draft."}, 409)
                         return
                     from artifact_lifecycle import Lifecycle
-                    _, paths, _ = compose(self.repo_root, payload, layers.local_config if layers else None)
+                    consolidated = is_consolidated_config_path(self.repo_root, self.config_path)
+                    _, paths, _ = compose(
+                        self.repo_root,
+                        payload,
+                        layers.local_config if layers else None,
+                        consolidated_layout=consolidated,
+                    )
                     if layers:
                         previous_core = Lifecycle.from_configuration(self.repo_root, self.config_path)
                         owned = (previous_core.paths.workspace / 'owner.json').exists()
@@ -934,16 +940,20 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
 
 def make_handler(root, config, config_bytes=None, asset_bytes=None):
     """Bind immutable server identity without mutating a global handler class."""
+    cfg = Path(config)
+    if cfg.is_symlink() or cfg.parent.is_symlink():
+        raise ValueError('Configuration must be a regular file without symlinks')
     return type('ProjectStudioHandler', (StudioRequestHandler,), {
-        'repo_root': root.resolve(), 'config_path': config.resolve(),
+        'repo_root': root.resolve(), 'config_path': cfg.resolve(),
         'config_bytes': config_bytes, 'asset_bytes': asset_bytes or {}, 'job': {'running': False},
     })
 
 
 def run_studio_server(port: int = 3100, repo_root: Optional[Path] = None, config_path: Optional[Path] = None):
     """Run Studio HTTP server synchronously with SO_REUSEADDR enabled."""
-    repo = repo_root or Path.cwd()
-    cfg = config_path or (repo / "creative.config.json")
+    from configuration_layers import resolve_regular_config_path
+    repo = (repo_root or Path.cwd()).resolve()
+    cfg = resolve_regular_config_path(repo, config_path)
     handler = make_handler(repo, cfg)
 
     ThreadingHTTPServer.allow_reuse_address = True

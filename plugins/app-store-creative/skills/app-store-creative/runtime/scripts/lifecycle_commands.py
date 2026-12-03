@@ -257,6 +257,9 @@ def add_commands(subparsers):
     publication_status = publication.add_parser('status')
     publication_status.add_argument('--id', required=True)
     publication_status.add_argument('--max-age-seconds', type=int, default=86400)
+    publication_inspect = publication.add_parser('inspect')
+    publication_inspect.add_argument('--path', type=Path, required=True)
+    publication_inspect.add_argument('--max-age-seconds', type=int, default=86400)
     observation = publication.add_parser('observe')
     observation.add_argument('--id', required=True)
     observation.add_argument('--observation', type=Path, required=True)
@@ -383,11 +386,18 @@ def execute(args):
         from external_delivery_archive import restore_external
         return restore_external(local(args.path), local(args.destination), args.backend,
                                 local(args.backend_root), args.expected_sha256)
+    if args.command == 'publication' and args.action == 'inspect':
+        from publication_lifecycle import inspect_portable_publication
+        pub_path = args.path if args.path.is_absolute() else root / args.path
+        return inspect_portable_publication(root, pub_path, max_age_seconds=args.max_age_seconds)
+    from configuration_layers import discover_config_path
     if args.command == 'archive' and args.action == 'externalize':
-        core = Lifecycle.from_configuration(root, local(args.config or Path('creative.config.json')))
+        cfg_path = local(args.config) if args.config is not None else discover_config_path(root)
+        core = Lifecycle.from_configuration(root, cfg_path)
         return core.export_external_delivery(args.delivery_id, args.backend, args.backend_root)
     if args.command == 'archive' and args.action in ('persist-media', 'restore-media'):
-        core = Lifecycle.from_configuration(root, local(args.config or Path('creative.config.json')))
+        cfg_path = local(args.config) if args.config is not None else discover_config_path(root)
+        core = Lifecycle.from_configuration(root, cfg_path)
         operation = core.persist_external_media if args.action == 'persist-media' else core.restore_external_media
         identity = args.artifact_id if args.action == 'persist-media' else args.reference_id
         return operation(identity, args.backend, args.backend_root)
@@ -401,7 +411,7 @@ def execute(args):
         if args.action == 'restore':
             return restore_archive(local(args.path), local(args.destination), args.expected_sha256)
         return verify_archive(local(args.path), args.expected_sha256)
-    cfg = local(args.config or Path('creative.config.json'))
+    cfg = local(args.config) if args.config is not None else discover_config_path(root)
     if args.command == 'storage' and args.action in ('resume-relocate', 'rollback-relocate', 'resume-reverse-relocate', 'rollback-reverse-relocate'):
         from relocation_lifecycle import recovery_source
         workspace = args.source_workspace if args.source_workspace.is_absolute() else root / args.source_workspace

@@ -21,7 +21,8 @@ def _effective_previews(config, locales=None, targets=None):
 def produce(root, config_path=None, targets=None, locales=None, with_video=False,
             progress=None, expected_revision=None, experiment_provenance=None,
             require_declared_video=False, expected_screenshots=None, platform=None):
-    root = Path(root).resolve(); cfg = Path(config_path or root / 'creative.config.json').resolve()
+    from configuration_layers import discover_config_path
+    root = Path(root).resolve(); cfg = discover_config_path(root, config_path)
     core = Lifecycle.from_configuration(root, cfg)
     raw = core._configuration_layers.project_bytes
     if expected_revision is not None and expected_revision != '"' + core._configuration_layers.revision + '"':
@@ -270,7 +271,8 @@ def _candidate_status_entry(core, candidate, run, validations):
 
 def latest(root, config_path=None, platform=None):
     """Read the current candidate without writing new validations on every poll."""
-    root = Path(root).resolve(); cfg = Path(config_path or root / 'creative.config.json').resolve()
+    from configuration_layers import discover_config_path
+    root = Path(root).resolve(); cfg = discover_config_path(root, config_path)
     core = Lifecycle.from_configuration(root, cfg)
     from artifact_lifecycle import configuration_identity
     wanted = configuration_identity(core.config)

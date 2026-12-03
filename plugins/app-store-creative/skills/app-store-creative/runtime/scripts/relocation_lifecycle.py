@@ -140,6 +140,7 @@ class RelocationOperations:
         return binding
 
     def _relocation_targets(self, storage, config):
+        from configuration_layers import is_consolidated_config_path
         from record_primitives import canonical
         from storage_paths import StoragePaths, overlaps
         import json
@@ -147,7 +148,8 @@ class RelocationOperations:
             raise ValueError('Relocation storage must be an object')
         target_config = json.loads(canonical(config))
         target_config['storage'] = storage
-        target = StoragePaths.resolve(self.paths.project, target_config)
+        consolidated = is_consolidated_config_path(self.paths.project, self.config_path)
+        target = StoragePaths.resolve(self.paths.project, target_config, consolidated_layout=consolidated)
         source = self.paths.binding(); destination = target.binding()
         if source == destination:
             raise ValueError('Relocation roots are unchanged')

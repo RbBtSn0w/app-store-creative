@@ -121,10 +121,10 @@ def composition_digest(config, policy):
                      'connectedTrack': config.get('connectedTrack', False)})
 
 
-def deployed_assets(root, config, handoff, group):
+def deployed_assets(root, config, handoff, group, *, consolidated_layout=False):
     order = group['card_order']
     project = handoff['project']
-    releases = StoragePaths.resolve(root, config).releases
+    releases = StoragePaths.resolve(root, config, consolidated_layout=consolidated_layout).releases
     package = releases.joinpath(*(component(project[key]) for key in ('id', 'platform', 'version')),
                                 component(group['delivery_id']))
     if not package.resolve().is_relative_to(releases):
@@ -163,7 +163,7 @@ def deployed_assets(root, config, handoff, group):
     return assets
 
 
-def bind(root, config, handoff_path, app_id, experiment_id, treatment_ids):
+def bind(root, config, handoff_path, app_id, experiment_id, treatment_ids, *, consolidated_layout=False):
     h = read(handoff_path)
     if (h.get('schema_version') != 1 or h.get('generated_by') != 'app-store-creative:ppo-engine' or h['project']['id'] != config['project']['id']
             or h['project']['platform'] != 'IOS' or not app_id.isascii() or not app_id.isdigit()
@@ -176,13 +176,13 @@ def bind(root, config, handoff_path, app_id, experiment_id, treatment_ids):
         raise ValueError('Provide a unique remote ID for every treatment')
     if any(not group.get('manifest_sha256') for group in [h['control'], *groups]):
         raise ValueError('Handoff is a draft. Supply sealed deliveries before binding')
-    assets = {'original': deployed_assets(root, config, h, h['control'])}
+    assets = {'original': deployed_assets(root, config, h, h['control'], consolidated_layout=consolidated_layout)}
     for group in groups:
         tid = group['id']
         remote = component(treatment_ids[tid])
         if group.get('app_icon_name'):
             raise ValueError('Measured screenshot workflow does not support alternate icons')
-        assets[remote] = deployed_assets(root, config, h, group)
+        assets[remote] = deployed_assets(root, config, h, group, consolidated_layout=consolidated_layout)
         if group['reorder_only'] and assets[remote] != assets['original']:
             raise ValueError(f'Screenshot content changed during reorder: {tid}')
     return {'schema_version': 1, 'generated_by': 'app-store-creative:ppo-binding', 'project_id': h['project']['id'],
@@ -225,11 +225,12 @@ def decide(rows, ended, threshold):
     return 'keep-control', reason, None
 
 
-def assess(root, config, handoff, binding, snapshot):
+def assess(root, config, handoff, binding, snapshot, *, consolidated_layout=False):
     paths = {'handoff': handoff, 'binding': binding, 'snapshot': snapshot}
     refs = {key: {'path': os.path.relpath(path, root), 'sha256': digest(path)} for key, path in paths.items()}
     b = read(binding)
-    verified = bind(root, config, handoff, b['app_id'], b['experiment_id'], b['treatments'])
+    verified = bind(root, config, handoff, b['app_id'], b['experiment_id'], b['treatments'],
+                    consolidated_layout=consolidated_layout)
     if canonical(verified) != canonical(b):
         raise ValueError('Binding differs from deployed assets or handoff')
     h, s = read(handoff), read(snapshot)
@@ -277,10 +278,11 @@ def assess(root, config, handoff, binding, snapshot):
             'source': {'path': s['source'], 'sha256': s['source_sha256']}, 'selected_treatment': chosen}
 
 
-def assessed_result(root, config, handoff, assessment_path):
+def assessed_result(root, config, handoff, assessment_path, *, consolidated_layout=False):
     a = read(assessment_path)
     refs = a['refs']
-    replay = assess(root, config, handoff, root / refs['binding']['path'], root / refs['snapshot']['path'])
+    replay = assess(root, config, handoff, root / refs['binding']['path'], root / refs['snapshot']['path'],
+                    consolidated_layout=consolidated_layout)
     if canonical(a) != canonical(replay) or a['action'] not in ('use-treatment', 'keep-control', 'inconclusive'):
         raise ValueError('A matching terminal assessment is required')
     h = read(handoff)
@@ -296,10 +298,11 @@ def assessed_result(root, config, handoff, assessment_path):
             'treatment_definition_sha256': chosen.get('definition_sha256')}
 
 
-def replay_selection(root, config, result):
+def replay_selection(root, config, result, *, consolidated_layout=False):
     path = root / result['evidence_reference']
     refs = read(path)['refs']
-    if canonical(result) != canonical(assessed_result(root, config, root / refs['handoff']['path'], path)):
+    if canonical(result) != canonical(assessed_result(root, config, root / refs['handoff']['path'], path,
+                                                      consolidated_layout=consolidated_layout)):
         raise ValueError('Result differs from replayed assessment')
     h = read(root / refs['handoff']['path'])
     tid = result['selected_treatment']
@@ -312,8 +315,9 @@ def replay_selection(root, config, result):
     sources, errors = input_hashes(root, derived, **result['measured_scope'])
     group = next(g for g in h['treatments'] if g['id'] == tid)
     project = h['project']
-    package = StoragePaths.resolve(root, config).releases.joinpath(project['id'], project['platform'],
-                                                                    project['version'], group['delivery_id'])
+    package = StoragePaths.resolve(root, config, consolidated_layout=consolidated_layout).releases.joinpath(
+        project['id'], project['platform'], project['version'], group['delivery_id']
+    )
     archived = {row['path'].removeprefix('recipe/inputs/'): row['sha256']
                 for row in read(package / 'manifest.json')['recipe_inputs']}
     changed = [name for name, sha in sources.items() if archived.get(name) != sha]
@@ -323,12 +327,12 @@ def replay_selection(root, config, result):
     return binding['assets'][binding['treatments'][result['selected_treatment']]]
 
 
-def reproduction_project(root, config, result, derived, execute):
+def reproduction_project(root, config, result, derived, execute, *, consolidated_layout=False):
     """Use a stable project and sealed inputs so repeated runs retain the same authority."""
     from delivery_lifecycle import portable_recipe, relative_name
     import shutil
     project = result['project']
-    paths = StoragePaths.resolve(root, config)
+    paths = StoragePaths.resolve(root, config, consolidated_layout=consolidated_layout)
     archive = paths.releases.joinpath(project['id'], project['platform'], project['version'], result['selected_delivery'])
     manifest = read(archive / 'manifest.json')
     archived = {row['path'].removeprefix('recipe/inputs/'): row for row in manifest['recipe_inputs']}
@@ -371,7 +375,12 @@ def reproduction_project(root, config, result, derived, execute):
     if recipe['project'].get('defaultLocale', 'en-US') not in scope['locales']:
         recipe['project']['defaultLocale'] = scope['locales'][0]
     recipe['storage'] = {'releaseRoot': str(paths.releases), 'publicationRoot': str(paths.publications)}
-    project_root = StoragePaths.resolve(root, derived).workspace / 'ppo-reproductions' / checksum(result)
+    if (consolidated_layout and not (base_config.get('storage') or {}).get('workspaceRoot')
+            and not Path(str(derived.get('storage', {}).get('workspaceRoot', ''))).is_absolute()):
+        ws_root = StoragePaths.resolve(root, base_config, consolidated_layout=True).workspace
+    else:
+        ws_root = StoragePaths.resolve(root, derived, consolidated_layout=consolidated_layout).workspace
+    project_root = ws_root / 'ppo-reproductions' / checksum(result)
     cfg = project_root / 'creative.config.json'
     if project_root.resolve() != project_root:
         raise ValueError('Symlinked reproduction project')

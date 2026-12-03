@@ -205,12 +205,250 @@ def committed_archive(root, package, commit, manifest, archive_path=None):
     return relative
 
 
+def inspect_portable_publication(project_root, publication_dir, *, max_age_seconds=86400, archive_root_error: str | None = None, expected_publication_id: str | None = None):
+    """Inspect a committed portable publication directory without requiring the producer workspace."""
+    from datetime import datetime, timezone
+    from configuration_layers import _read_regular
+    from delivery_lifecycle import relative_name, verify_archive
+    from record_primitives import canonical
+    from remote_observations import (
+        evaluate_publication_gates,
+        reduce_observation_supersession,
+        validate_exported_approval,
+        validate_exported_observation,
+    )
+    from storage_git_policy import git_environment
+
+    root = Path(project_root).resolve()
+    pub_dir = Path(publication_dir)
+    if pub_dir.is_symlink() or pub_dir.resolve() != pub_dir:
+        raise ValueError('Portable publication directory cannot be symlinked')
+    plan_file = pub_dir / 'plan.json'
+    if not plan_file.is_file():
+        raise ValueError('Portable publication plan.json is missing')
+    plan = json.loads(_read_regular(plan_file))
+    if (not isinstance(plan, dict)
+            or not isinstance(plan.get('assets'), list)
+            or not isinstance(plan.get('target'), dict)):
+        raise ValueError('Portable publication plan has invalid structure')
+    plan_hash = hashlib.sha256(canonical(plan)).hexdigest()
+    publication_id = plan.get('id')
+    if not isinstance(publication_id, str) or not publication_id:
+        raise ValueError('Portable publication plan requires an id')
+    if expected_publication_id is not None and publication_id != expected_publication_id:
+        raise ValueError('Portable publication plan id differs from requested publication')
+
+    # Verify content anchored on manifest_sha256 in the checked-out repository tree.
+    archive_rel = relative_name(plan.get('archive_path') or '')
+    media_mode = (plan.get('archive_policy') or {}).get('mediaMode') or (plan.get('retrieval_proof') or {}).get('media_mode')
+    expected_manifest_sha = plan.get('manifest_sha256')
+    valid_manifest_sha = isinstance(expected_manifest_sha, str) and bool(re.fullmatch('[0-9a-f]{64}', expected_manifest_sha))
+    content_verified = False
+    descriptor_verified = False
+    errors = []
+    archive_commit = plan.get('archive_commit')
+    archive_commit_present = False
+    if archive_root_error is not None:
+        errors.append(archive_root_error)
+    else:
+        raw_archive_path = root / archive_rel
+        cur = raw_archive_path
+        while cur != root and cur != cur.parent:
+            if cur.is_symlink():
+                raise ValueError('Portable publication archive path cannot contain symlinks')
+            cur = cur.parent
+        archive_path = raw_archive_path.resolve()
+        if archive_path != raw_archive_path or not archive_path.is_relative_to(root):
+            raise ValueError('Portable publication archive path escapes repository root')
+
+        if not valid_manifest_sha:
+            errors.append('Portable publication plan requires a valid manifest_sha256')
+        elif media_mode == 'external':
+            expected_desc_sha = plan.get('descriptor_sha256')
+            descriptor_file = archive_path / 'external.json'
+            manifest_file = archive_path / 'archive' / 'manifest.json'
+            recipe_file = archive_path / 'archive' / 'recipe' / 'config.json'
+            if not isinstance(expected_desc_sha, str) or not re.fullmatch('[0-9a-f]{64}', expected_desc_sha):
+                errors.append('Portable external publication plan requires a valid descriptor_sha256')
+            elif descriptor_file.is_file() and manifest_file.is_file():
+                try:
+                    desc_sha = hashlib.sha256(_read_regular(descriptor_file)).hexdigest()
+                    man_sha = hashlib.sha256(_read_regular(manifest_file)).hexdigest()
+                    if desc_sha != expected_desc_sha or man_sha != expected_manifest_sha:
+                        errors.append('Committed external descriptor or manifest differs from plan')
+                    else:
+                        manifest = json.loads(_read_regular(manifest_file))
+                        config_record = next((item for item in manifest.get('files', [])
+                                              if item.get('path') == 'recipe/config.json'), None)
+                        if (not recipe_file.is_file() or not config_record
+                                or hashlib.sha256(_read_regular(recipe_file)).hexdigest() != config_record.get('sha256')):
+                            errors.append('Committed external recipe differs from sealed archive')
+                        else:
+                            recipe_cfg = json.loads(_read_regular(recipe_file))
+                            check_remote_target(plan.get('target'), manifest, recipe_cfg)
+                            expected_assets = publication_assets(manifest, recipe_cfg, target=plan.get('target'))
+                            actual_assets = plan.get('assets')
+                            if (not isinstance(actual_assets, list)
+                                    or any(not isinstance(asset, dict)
+                                           or not isinstance(asset.get('source_checksum'), str)
+                                           or not re.fullmatch('[0-9a-f]{32}', asset['source_checksum'])
+                                           for asset in actual_assets)
+                                    or [{key: value for key, value in asset.items() if key != 'source_checksum'}
+                                        for asset in actual_assets] != expected_assets):
+                                errors.append('External publication assets differ from sealed archive')
+                            else:
+                                descriptor_verified = True
+                except (ValueError, OSError) as err:
+                    errors.append(str(err))
+            else:
+                errors.append('Committed external descriptor is missing')
+        else:
+            if (archive_path / 'manifest.json').is_file():
+                try:
+                    verify_archive(archive_path, expected_manifest_sha)
+                    manifest = json.loads(_read_regular(archive_path / 'manifest.json'))
+                    recipe_cfg = json.loads(_read_regular(archive_path / 'recipe' / 'config.json'))
+                    check_remote_target(plan.get('target'), manifest, recipe_cfg)
+                    rel_prefix = archive_rel + '/' if archive_rel and not archive_rel.endswith('/') else archive_rel
+                    expected_assets = publication_assets(manifest, recipe_cfg, archive_path, rel_prefix, plan.get('target'))
+                    if plan.get('assets') != expected_assets:
+                        errors.append('Publication assets differ from sealed archive')
+                    else:
+                        content_verified = True
+                except (ValueError, OSError) as err:
+                    errors.append(str(err))
+            else:
+                errors.append('Committed release archive manifest is missing')
+
+        if isinstance(archive_commit, str) and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', archive_commit):
+            cat = subprocess.run(['git', '-C', str(root), 'cat-file', '-e', f'{archive_commit}^{{commit}}'],
+                                 capture_output=True, env=git_environment())
+            archive_commit_present = (cat.returncode == 0)
+
+    # Check exported sanitized upload approvals through shared contract validation.
+    approvals = []
+    approvals_dir = pub_dir / 'approvals'
+    if approvals_dir.is_symlink():
+        raise ValueError('Portable publication approvals directory cannot be symlinked')
+    if approvals_dir.is_dir():
+        for app_path in sorted(approvals_dir.glob('*.json')):
+            try:
+                raw_bytes = _read_regular(app_path)
+                item = json.loads(raw_bytes)
+                approvals.append(validate_exported_approval(app_path.stem, item, plan, plan_hash))
+            except (ValueError, OSError) as err:
+                errors.append(f'Exported approval {app_path.name}: {err}')
+
+    # Validate exported observations against the shared contract and reduce supersession as a strict DAG.
+    valid_obs = []
+    obs_dir = pub_dir / 'observations'
+    if obs_dir.is_symlink():
+        raise ValueError('Portable publication observations directory cannot be symlinked')
+    now_utc = datetime.now(timezone.utc)
+    if obs_dir.is_dir():
+        for obs_path in sorted(obs_dir.glob('*.json')):
+            try:
+                raw_bytes = _read_regular(obs_path)
+                obs = json.loads(raw_bytes)
+                validated, _ = validate_exported_observation(
+                    obs_path.stem, obs, plan, plan_hash, now_utc=now_utc
+                )
+                valid_obs.append(validated)
+            except (ValueError, OSError) as err:
+                errors.append(f'Exported observation {obs_path.name}: {err}')
+
+    active, sup_errors = reduce_observation_supersession(valid_obs)
+    errors.extend(sup_errors)
+    gates = evaluate_publication_gates(plan.get('assets', []), active, max_age_seconds=max_age_seconds)
+
+    statuses = {g['status'] for g in gates}
+    archive_ok = content_verified or (media_mode == 'external' and descriptor_verified)
+    approved = bool(approvals)
+    if 'CONFLICT' in statuses:
+        overall = 'CONFLICT'
+    elif 'FAIL' in statuses or not archive_ok or errors:
+        overall = 'FAIL'
+    elif statuses == {'PASS'} and approved and content_verified:
+        overall = 'PASS'
+    else:
+        overall = 'UNKNOWN'
+
+    return {
+        'publication_id': publication_id,
+        'delivery_id': plan.get('delivery_id'),
+        'plan_sha256': plan_hash,
+        'manifest_sha256': plan.get('manifest_sha256'),
+        'source_mode': 'portable-publication',
+        'status': overall,
+        'remote_verified': overall == 'PASS',
+        'remote_write': False,
+        'archive_verified': content_verified,
+        'content_verified': content_verified,
+        'descriptor_verified': descriptor_verified if media_mode == 'external' else None,
+        'retrieval_verified': content_verified if media_mode == 'local' else False,
+        'archive_commit': archive_commit,
+        'archive_commit_present': archive_commit_present,
+        'upload_approval': 'approved' if approved else 'pending',
+        'historical_approval_verified': approved,
+        'approvals': approvals,
+        'gates': gates,
+        'max_age_seconds': max_age_seconds,
+        'errors': errors,
+    }
+
+
 class PublicationOperations:
     def list_publications(self, limit=20, cursor=None):
-        selected, cursor = self._record_page('publications', limit, cursor, 'plan')
-        return {'publications': [{key: record[key] for key in
-                ('id', 'created_at', 'delivery_id', 'target', 'archive_commit')}
-                for record in selected], 'next_cursor': cursor}
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('Record list limit must be an integer between 1 and 100')
+        from datetime import datetime
+        from record_primitives import safe_id
+
+        by_id = {}
+        workspace_pub_dir = self.paths.workspace / 'records' / 'publications'
+        if workspace_pub_dir.is_dir():
+            for plan_file in sorted(workspace_pub_dir.glob('*/plan.json')):
+                record = self._read('publications', plan_file.parent.name, 'plan')
+                by_id[record['id']] = {
+                    key: record[key]
+                    for key in ('id', 'created_at', 'delivery_id', 'target', 'archive_commit')
+                }
+        has_workspace = bool(by_id)
+        if self.paths.publications.is_dir():
+            from configuration_layers import _read_regular
+            for plan_file in sorted(self.paths.publications.glob('*/plan.json')):
+                try:
+                    data = json.loads(_read_regular(plan_file))
+                    pid = data.get('id') if isinstance(data, dict) else None
+                    created_at = data.get('created_at') if isinstance(data, dict) else None
+                    if (isinstance(pid, str) and pid == plan_file.parent.name and safe_id(pid) == pid
+                            and isinstance(created_at, str) and datetime.fromisoformat(created_at)
+                            and pid not in by_id):
+                        by_id[pid] = {
+                            'id': pid,
+                            'created_at': created_at,
+                            'delivery_id': data.get('delivery_id'),
+                            'target': data.get('target'),
+                            'archive_commit': data.get('archive_commit'),
+                            'source': 'portable-publication',
+                        }
+                except (ValueError, OSError, TypeError):
+                    continue
+        rows = list(by_id.values())
+        rows.sort(key=lambda row: (row.get('created_at') or '', row['id']), reverse=True)
+        if cursor is not None:
+            cursor = safe_id(cursor)
+            positions = [index for index, row in enumerate(rows) if row['id'] == cursor]
+            if not positions:
+                raise ValueError('Record list cursor is not a known identity')
+            rows = rows[positions[0] + 1:]
+        selected = rows[:limit]
+        next_cursor = selected[-1]['id'] if len(rows) > limit else None
+        return {
+            'publications': selected,
+            'next_cursor': next_cursor,
+            'source': 'workspace' if has_workspace else 'portable-publication',
+        }
 
     def _require_retrieval_proof(self, plan):
         proof = plan.get('retrieval_proof')

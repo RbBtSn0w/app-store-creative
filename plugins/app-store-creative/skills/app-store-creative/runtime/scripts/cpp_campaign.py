@@ -87,7 +87,8 @@ def compile_plan(root, key, proposal=None, inventory=None):
     for field in ('appId', 'bundleId'):
         if required(brief, field) != required(stock, field):
             raise ValueError('Inventory belongs to another app')
-    config = root / 'creative.config.json'
+    from configuration_layers import discover_config_path
+    config = discover_config_path(root)
     if config.is_file() and read(config).get('project', {}).get('bundleId') != brief['bundleId']:
         raise ValueError('Project bundle does not match campaign')
     for field in ('audience', 'channel', 'intent'):

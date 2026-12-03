@@ -84,13 +84,12 @@ def run(args):
             require_declared_video=True, platform=getattr(args, 'platform', None))
 
     if args.command == "ppo":
-        cfg = project_path(getattr(args, "config", None))
-        if cfg is None:
-            cfg = root / "creative.config.json"
+        from configuration_layers import discover_config_path, is_consolidated_config_path, load
+        cfg = project_path(getattr(args, "config", None)) or discover_config_path(root)
         if not cfg.is_file():
             raise FileNotFoundError(f"Configuration file not found: {cfg}")
-        from configuration_layers import load
         base_config = load(root, cfg).config
+        consolidated = is_consolidated_config_path(root, cfg)
 
         if args.ppo_action == "bind":
             mapping = {}
@@ -100,12 +99,14 @@ def run(args):
                     raise ValueError('Expected a unique local:remote treatment ID mapping')
                 mapping[local] = remote
             bound = ppo_assessment.bind(root, base_config, project_path(args.handoff),
-                                        args.app_id, args.asc_experiment_id, mapping)
+                                        args.app_id, args.asc_experiment_id, mapping,
+                                        consolidated_layout=consolidated)
             return ppo_assessment.write_once(project_path(args.output), bound)
 
         if args.ppo_action == "assess":
             assessed = ppo_assessment.assess(root, base_config, project_path(args.handoff),
-                                             project_path(args.binding), project_path(args.snapshot))
+                                             project_path(args.binding), project_path(args.snapshot),
+                                             consolidated_layout=consolidated)
             if args.output:
                 ppo_assessment.write_once(project_path(args.output), assessed)
             return assessed
@@ -116,7 +117,8 @@ def run(args):
                 if any(value is not None for value in [*manual, args.treatment]):
                     raise ValueError('--assessment cannot be combined with manual decision fields')
                 result = ppo_assessment.assessed_result(root, base_config, project_path(args.handoff),
-                                                        project_path(args.assessment))
+                                                        project_path(args.assessment),
+                                                        consolidated_layout=consolidated)
                 return ppo_assessment.write_once(project_path(args.output), result)
             if not all(manual):
                 raise ValueError('Supply an assessment or all manual decision fields')
@@ -151,7 +153,9 @@ def run(args):
             exp = experiments[exp_id]
             treatment_plans = {}
             for t_id in exp.treatments:
-                derived = ppo_experiment.derive_treatment_config(base_config, exp_id, t_id)
+                derived = ppo_experiment.derive_treatment_config(
+                    base_config, exp_id, t_id, repo_root=root, consolidated_layout=consolidated
+                )
                 treatment_plans[t_id] = {
                     "name": exp.treatments[t_id].name,
                     "theme": derived.get("theme", {}),
@@ -200,6 +204,7 @@ def run(args):
                 baseline_delivery_id=baseline_del or "<BASELINE_DELIVERY_ID>",
                 treatment_deliveries=treatment_del_map,
                 output_path=out_path,
+                consolidated_layout=consolidated,
             )
 
         if args.ppo_action == "reproduce":
@@ -214,7 +219,9 @@ def run(args):
                 variant, decision_basis = ppo_experiment.selected_result(base_config, exp_id, project_path(args.result))
                 result_record = ppo_assessment.read(project_path(args.result))
                 if result_record.get('schema_version') == 2 or 'assessment_sha256' in result_record:
-                    expected_assets = ppo_assessment.replay_selection(root, base_config, result_record)
+                    expected_assets = ppo_assessment.replay_selection(
+                        root, base_config, result_record, consolidated_layout=consolidated
+                    )
                     measured_scope = result_record['measured_scope']
             plan = ppo_experiment.ppo_reproduce_plan(
                 base_config=base_config,
@@ -226,10 +233,14 @@ def run(args):
                 plan['provenance']['assessment_sha256'] = result_record['assessment_sha256']
                 plan['provenance']['selected_delivery'] = result_record['selected_delivery']
                 plan['provenance']['measured_scope'] = measured_scope
-                derived = ppo_experiment.derive_treatment_config(base_config, exp_id, variant)
+                derived = ppo_experiment.derive_treatment_config(
+                    base_config, exp_id, variant, repo_root=root, consolidated_layout=consolidated
+                )
                 plan['screenshot_order'] = [card['id'] for card in derived['cards']]
                 production_root, cfg_path = ppo_assessment.reproduction_project(
-                    root, base_config, result_record, derived, args.execute)
+                    root, base_config, result_record, derived, args.execute,
+                    consolidated_layout=consolidated,
+                )
                 plan['treatment_config'].update(storage_workspace=str(production_root / '.creative'),
                                                 storage_objects=str(production_root / '.creative/objects'))
             if args.execute:
@@ -237,7 +248,9 @@ def run(args):
                 if not measured_scope:
                     import tempfile
                     production_root = root
-                    derived = ppo_experiment.derive_treatment_config(base_config, exp_id, variant)
+                    derived = ppo_experiment.derive_treatment_config(
+                        base_config, exp_id, variant, repo_root=root, consolidated_layout=consolidated
+                    )
                     with tempfile.NamedTemporaryFile(mode="w", prefix="ppo-reproduce-", suffix=".json",
                                                      dir=root, encoding="utf-8", delete=False) as config_file:
                         json.dump(derived, config_file, indent=2, ensure_ascii=False)

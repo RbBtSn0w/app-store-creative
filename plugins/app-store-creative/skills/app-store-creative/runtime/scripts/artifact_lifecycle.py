@@ -44,9 +44,15 @@ class Lifecycle(DeliveryOperations, PublicationOperations, RetentionOperations, 
         self.artifact_policy = resolve(config)
         from archive_policy import resolve as resolve_archive_policy
         self.archive_policy = resolve_archive_policy(config)
-        self.paths = StoragePaths.resolve(root, config)
+        from configuration_layers import discover_config_path, is_consolidated_config_path
+        raw_cfg = discover_config_path(root, config_path)
+        if raw_cfg.is_symlink() or raw_cfg.parent.is_symlink():
+            raise ValueError('Configuration must be a regular file without symlinks')
+        resolved_cfg = raw_cfg.resolve()
+        consolidated = is_consolidated_config_path(root, resolved_cfg)
+        self.paths = StoragePaths.resolve(root, config, consolidated_layout=consolidated)
         self.config = json.loads(canonical(config))
-        self.config_path = Path(config_path).resolve() if config_path is not None else self.paths.project / 'creative.config.json'
+        self.config_path = resolved_cfg
         self._explicit_config_path = config_path is not None
         self._owned_leases = {}
         self._execution_id = identifier()
@@ -55,9 +61,10 @@ class Lifecycle(DeliveryOperations, PublicationOperations, RetentionOperations, 
 
     @classmethod
     def from_configuration(cls, root, config_path=None):
-        from configuration_layers import load, observation
+        from configuration_layers import discover_config_path, load, observation
         root = Path(root).resolve()
-        layers = load(root, config_path if config_path is not None else root / 'creative.config.json')
+        resolved_cfg = discover_config_path(root, config_path)
+        layers = load(root, resolved_cfg)
         core = cls(root, layers.config, layers.project_path)
         core._configuration_layers = layers
         core._configuration_observation = canonical(observation(layers))

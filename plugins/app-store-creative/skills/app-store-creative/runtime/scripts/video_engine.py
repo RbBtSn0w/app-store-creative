@@ -230,7 +230,8 @@ def produce_preview_from_config(
     targets: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Produce Apple-compliant App Preview video(s) from creative.config.json."""
-    cfg_file = config_path or (repo_root / "creative.config.json")
+    from configuration_layers import discover_config_path
+    cfg_file = discover_config_path(repo_root, config_path)
     if not cfg_file.exists():
         return None
 
