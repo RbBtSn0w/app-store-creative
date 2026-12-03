@@ -17,6 +17,21 @@ from test_managed_recording import fixture_execution_identity
 
 @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'Native media tools required')
 class NativePreviewArchiveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._fixture_dir = tempfile.TemporaryDirectory()
+        cls._shared_take = Path(cls._fixture_dir.name) / 'synthetic.mp4'
+        subprocess.run([
+            'ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i',
+            'color=c=navy:s=320x180:r=30', '-t', '15', '-an',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+            str(cls._shared_take),
+        ], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._fixture_dir.cleanup()
+
     def test_sealed_recipe_replays_after_original_workspace_is_removed(self):
         self.exercise_archive(False)
 
@@ -27,8 +42,7 @@ class NativePreviewArchiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve(); project = root / 'project'; project.mkdir()
             take = project / 'synthetic.mp4'
-            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i',
-                'testsrc2=size=320x180:rate=30','-t','15','-an','-c:v','libx264','-preset','ultrafast',str(take)],check=True)
+            shutil.copyfile(self._shared_take, take)
             shot = project / 'fixture.png'; create_mock_png(shot,2880,1800)
             cfg = {'project':{'id':'synthetic-fixture','name':'Test Only','bundleId':'test.fixture','locales':['en-US']},
                 'targets':['mac_16_10'],'cards':[{'id':'hero','screenshot':'fixture.png'}],
