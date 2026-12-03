@@ -31,6 +31,7 @@ _INTEGRATION_NAME_TOKENS = (
     "quarantine",
     "purge",
     "crossfs",
+    "cross_filesystem",
     "crash",
     "directory_exchange",
     "directory_change",
@@ -42,7 +43,8 @@ _MEDIA_CONTENT_RE = re.compile(
 )
 _INTEGRATION_CONTENT_RE = re.compile(
     r"(darwin|hdiutil|renamex_np|clonefile|SIGKILL|LocalServerContext|studio_server|"
-    r"git_lfs|git_remote|git_archive|subprocess)"
+    r"git_lfs|git_remote|git_archive|subprocess|apply_directory_change|exchange_directories|"
+    r"commit_directory|relocation_lifecycle|reverse_relocation|relocation_switch|cross_filesystem)"
 )
 
 # Estimated weights (seconds) from CI shard telemetry for LPT balanced sharding.

@@ -81,6 +81,12 @@ class ShardedTestRunnerTests(unittest.TestCase):
         self.assertEqual(set(fast) & set(media), set())
         self.assertEqual(set(integration) & set(media), set())
         self.assertEqual(set(fast) | set(integration) | set(media), set(all_files))
+        for native_test in (
+            "test_reverse_configuration_layers.py",
+            "test_cross_filesystem_observation_evidence.py",
+            "test_configuration_installation_recovery.py",
+        ):
+            self.assertEqual(run_sharded_tests.classify_test_file(tests_dir / native_test), "integration")
 
     def test_ci_test_report_renders_tier_label_when_present(self) -> None:
         sys.path.insert(0, str(REPO_ROOT / ".github"))
