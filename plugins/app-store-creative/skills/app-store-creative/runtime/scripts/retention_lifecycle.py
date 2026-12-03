@@ -359,6 +359,33 @@ class RetentionOperations:
                 'references_sha256': fingerprint, 'objects': operation['objects'],
                 'storage': self.paths.binding(), 'purge_executed': False})
 
+    def workspace_inventory(self, *, keep_failed_diagnostics=True, diagnostic_retention_days=None):
+        from workspace_reclamation import inventory_workspace
+        return inventory_workspace(
+            self,
+            keep_failed_diagnostics=keep_failed_diagnostics,
+            diagnostic_retention_days=diagnostic_retention_days,
+        )
+
+    def reclaim_workspace(
+        self,
+        actor,
+        reason,
+        *,
+        include_cache=True,
+        include_completed_attempts=True,
+        include_expired_diagnostics=False,
+    ):
+        from workspace_reclamation import reclaim_workspace
+        return reclaim_workspace(
+            self,
+            actor=actor,
+            reason=reason,
+            include_cache=include_cache,
+            include_completed_attempts=include_completed_attempts,
+            include_expired_diagnostics=include_expired_diagnostics,
+        )
+
     def purge_cleanup(self, plan_id, actor, reason):
         from maintenance_observations import record_digest
         if not isinstance(actor, str) or not actor.strip() or not isinstance(reason, str) or not reason.strip():

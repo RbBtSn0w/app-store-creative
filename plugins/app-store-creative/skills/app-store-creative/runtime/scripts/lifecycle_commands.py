@@ -325,6 +325,16 @@ def add_commands(subparsers):
     purge_plan = cleanup.add_parser('plan-purge')
     purge_plan.add_argument('--id', required=True)
     purge_plan.add_argument('--quarantine-days', type=int)
+    ws_inv = cleanup.add_parser('workspace-inventory')
+    ws_inv.add_argument('--include-expired-diagnostics', action='store_true')
+    ws_inv.add_argument('--diagnostic-retention-days', type=int)
+    ws_reclaim = cleanup.add_parser('reclaim-workspace')
+    ws_reclaim.add_argument('--actor', required=True)
+    ws_reclaim.add_argument('--reason', required=True)
+    ws_reclaim.add_argument('--no-cache', action='store_true')
+    ws_reclaim.add_argument('--no-completed-attempts', action='store_true')
+    ws_reclaim.add_argument('--include-expired-diagnostics', action='store_true')
+    ws_reclaim.add_argument('--confirm', choices=['RECLAIM'], required=True)
     for name, confirmation in [('quarantine', 'QUARANTINE'), ('restore', 'RESTORE'), ('purge', 'PURGE')]:
         operation = cleanup.add_parser(name)
         operation.add_argument('--id', required=True)
@@ -502,6 +512,19 @@ def execute(args):
             return core.verify_relocation_retention(args.id)
         if args.action == 'plan-relocation-retention':
             return core.plan_relocation_retention(retention_days=args.retention_days)
+        if args.action == 'workspace-inventory':
+            return core.workspace_inventory(
+                keep_failed_diagnostics=not args.include_expired_diagnostics,
+                diagnostic_retention_days=args.diagnostic_retention_days,
+            )
+        if args.action == 'reclaim-workspace':
+            return core.reclaim_workspace(
+                args.actor,
+                args.reason,
+                include_cache=not args.no_cache,
+                include_completed_attempts=not args.no_completed_attempts,
+                include_expired_diagnostics=args.include_expired_diagnostics,
+            )
         if args.action == 'plan':
             return core.plan_cleanup(args.retention_days)
         if args.action == 'plan-purge':
@@ -607,6 +630,19 @@ def execute(args):
         if args.action == 'plan-external':
             return core.plan_external_publication(args.external_archive_id, args.archive_commit,
                 args.archive_path, json.loads(local(args.target).read_text()), local(args.backend_root) if args.backend_root else None, args.archive_remote)
+        if args.action == 'workspace-inventory':
+            return core.workspace_inventory(
+                keep_failed_diagnostics=not args.include_expired_diagnostics,
+                diagnostic_retention_days=args.diagnostic_retention_days,
+            )
+        if args.action == 'reclaim-workspace':
+            return core.reclaim_workspace(
+                args.actor,
+                args.reason,
+                include_cache=not args.no_cache,
+                include_completed_attempts=not args.no_completed_attempts,
+                include_expired_diagnostics=args.include_expired_diagnostics,
+            )
         if args.action == 'plan':
             if not args.archive_commit and not args.local_delivery:
                 raise ValueError('Archive commit is required unless --local-delivery is specified')
