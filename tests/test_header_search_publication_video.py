@@ -428,6 +428,104 @@ class TestHeaderSearchVideoAndManifest(unittest.TestCase):
                 },
             )
 
+    def test_asc_observation_adapter_handles_standard_asset_library_placements(self):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        plan = {
+            "id": "pub_std_al",
+            "target": {"app_id": "6824233035", "version_id": "v_ios", "platform": "IOS", "bundle_id": "me.rbbtsn0w.KeyTales"},
+            "assets": [
+                {
+                    "path": "releases/r1/media/en-US/iphone_6_9_landscape/01-hero.png",
+                    "artifact_id": "art_s1",
+                    "role": "screenshot",
+                    "surface": "asset_library",
+                    "sha256": "a" * 64,
+                },
+                {
+                    "path": "releases/r1/media/en-US/iphone_6_9_landscape/preview/app_preview.mp4",
+                    "artifact_id": "art_v1",
+                    "role": "preview",
+                    "surface": "asset_library",
+                    "sha256": "b" * 64,
+                },
+            ],
+        }
+        live_response = json.dumps(
+            {
+                "data": [
+                    {
+                        "type": "appAssetLibraryPlacements",
+                        "id": "pl_std_shot",
+                        "attributes": {"placementType": "APP_SCREENSHOT", "state": "ACTIVE"},
+                        "relationships": {"image": {"data": {"type": "appAssetLibraryImages", "id": "img_std_1"}}},
+                    },
+                    {
+                        "type": "appAssetLibraryPlacements",
+                        "id": "pl_std_prev",
+                        "attributes": {"placementType": "APP_PREVIEW", "state": "ACTIVE"},
+                        "relationships": {"video": {"data": {"type": "appAssetLibraryVideos", "id": "vid_std_1"}}},
+                    },
+                ],
+                "included": [
+                    {
+                        "type": "appAssetLibraryImages",
+                        "id": "img_std_1",
+                        "attributes": {
+                            "state": "PREPARE_FOR_SUBMISSION",
+                            "imageAsset": {"width": 2868, "height": 1320},
+                        },
+                    },
+                    {
+                        "type": "appAssetLibraryVideos",
+                        "id": "vid_std_1",
+                        "attributes": {
+                            "state": "PREPARE_FOR_SUBMISSION",
+                            "previewFrameTimeCode": "00:00:08:00",
+                            "previewFrameImage": {"image": {"width": 1920, "height": 886}},
+                        },
+                    },
+                ],
+                "links": {
+                    "self": "https://api.appstoreconnect.apple.com/v1/appStoreVersionLocalizations/loc-en/placements?include=image%2Cvideo"
+                },
+            }
+        ).encode("utf-8")
+
+        s_obs = asc_observation_adapter.screenshot_observations(
+            plan,
+            live_response,
+            {
+                "target": plan["target"],
+                "artifact_id": "art_s1",
+                "localization_id": "loc-en",
+                "remote_id": "pl_std_shot",
+                "observed_at": now_iso,
+                "evidence_reference": "asc:localizations-placements:en-US",
+            },
+        )
+        s_gates = {o["gate"]: o["facts"] for o in s_obs}
+        self.assertEqual(s_gates["processing"], {"processing_state": "COMPLETE"})
+        self.assertEqual(s_gates["media"], {"image_width": 2868, "image_height": 1320})
+
+        p_obs = asc_observation_adapter.preview_observations(
+            plan,
+            live_response,
+            {
+                "target": plan["target"],
+                "artifact_id": "art_v1",
+                "localization_id": "loc-en",
+                "remote_id": "pl_std_prev",
+                "observed_at": now_iso,
+                "evidence_reference": "asc:localizations-placements:en-US",
+            },
+        )
+        p_gates = {o["gate"]: o["facts"] for o in p_obs}
+        self.assertEqual(p_gates["processing"], {"processing_state": "COMPLETE"})
+        self.assertEqual(
+            p_gates["poster"],
+            {"poster_frame_time_code": "00:00:08:00", "poster_width": 1920, "poster_height": 886},
+        )
+
     def test_export_publication_git_mode_emits_portable_creative_manifest(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             repo = Path(tmp_dir).resolve()

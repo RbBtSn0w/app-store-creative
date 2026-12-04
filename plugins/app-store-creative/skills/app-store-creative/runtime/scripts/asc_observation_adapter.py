@@ -170,6 +170,23 @@ def media_response(plan, response, scope):
     return {**response, 'versionLocalizationId': scope['localization_id'], 'sets': bound}
 
 
+def _is_asset_library_response(response):
+    if not isinstance(response, dict) or 'data' not in response or 'sets' in response:
+        return False
+    data = response['data']
+    items = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+    return any(
+        isinstance(item, dict)
+        and item.get('type') in (
+            'appAssetLibraryPlacements',
+            'appAssetPlacements',
+            'appAssetLibraryImages',
+            'appAssetLibraryVideos',
+        )
+        for item in items
+    )
+
+
 def preview_observations(plan, response, scope):
     """Prepare observations from an explicit ASC executor scope, without writes."""
     from record_primitives import canonical
@@ -200,13 +217,13 @@ def preview_observations(plan, response, scope):
     is_creative = asset.get('surface') == 'creative_assets' or any(
         f'/{t}/' in f"/{asset.get('path', '')}" for t in IOS_CREATIVE_ASSET_TARGETS
     )
-    if is_creative:
+    if is_creative or _is_asset_library_response(response):
         facts = creative_asset_facts(
             response,
             scope['localization_id'],
             scope['remote_id'],
             expected_role='preview',
-            expected_placements=asset.get('placement_types'),
+            expected_placements=asset.get('placement_types') if is_creative else ['APP_PREVIEW'],
         )
     else:
         facts = preview_facts(media_response(plan, response, scope), scope['localization_id'], scope['remote_id'])
@@ -582,13 +599,13 @@ def screenshot_observations(plan, response, scope):
     )
     if is_app_clip:
         facts = app_clip_header_facts(response, scope['localization_id'], scope['remote_id'])
-    elif is_creative:
+    elif is_creative or _is_asset_library_response(response):
         facts = creative_asset_facts(
             response,
             scope['localization_id'],
             scope['remote_id'],
             expected_role='screenshot',
-            expected_placements=asset.get('placement_types'),
+            expected_placements=asset.get('placement_types') if is_creative else ['APP_SCREENSHOT'],
         )
     else:
         facts = screenshot_facts(media_response(plan, response, scope), scope['localization_id'], scope['remote_id'])
