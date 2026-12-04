@@ -202,5 +202,36 @@ describe('reviewed target and locale assignments', () => {
     expect(switchedToDedicated.targets).toEqual(['iphone_6_9', 'ios_search_results']);
     expect(switchedToDedicated.notice).toContain('ios_search_results');
   });
+
+  it('resolves localized auxiliaryScreenshot and badges on creative variants', () => {
+    const withAux: CreativeConfig = {
+      ...config,
+      targets: ['ios_product_page_header'],
+      cards: [
+        {
+          id: '07-header',
+          targets: ['ios_product_page_header'],
+          headline: 'Default',
+          screenshot: '/default.png',
+          auxiliaryScreenshot: '/aux-en.png',
+          badges: ['EN Badge'],
+          variants: {
+            ios_product_page_header: {
+              localizations: {
+                'zh-Hans': {
+                  headline: '中文',
+                  auxiliaryScreenshot: '/aux-zh.png',
+                  badges: ['中文标签'],
+                },
+              },
+            },
+          },
+        },
+      ],
+    };
+    const resolvedZh = resolveCard(withAux, withAux.cards[0], 'ios_product_page_header', 'zh-Hans');
+    expect(resolvedZh.auxiliaryScreenshot).toBe('/aux-zh.png');
+    expect(resolvedZh.badges).toEqual(['中文标签']);
+  });
 });
 

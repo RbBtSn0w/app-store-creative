@@ -60,6 +60,10 @@ export const CardView: React.FC<CardViewProps> = ({
   const headline = localizedText?.headline ?? card.headline;
   const subheadline = localizedText?.subheadline ?? card.subheadline;
   const activeScreenshot = localizedText?.screenshot ?? card.screenshot;
+  const activeAuxScreenshot = localizedText?.auxiliaryScreenshot ?? card.auxiliaryScreenshot;
+  const activeBadges = (localizedText?.badges ?? card.badges ?? [])
+    .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+    .slice(0, 3);
   const layout = card.layout || defaultCardLayout(target);
   const {
     baseCanvasWidth,
@@ -178,16 +182,31 @@ export const CardView: React.FC<CardViewProps> = ({
   const backgroundIndex = Math.min(Math.max(0, index), trackLength - 1);
 
   const creativeCopyRegion = (
-    <div data-copy-region className={`relative z-20 ${
-      layout === 'pure_text'
-        ? 'text-center flex flex-col items-center justify-center max-w-[92%] mx-auto'
-        : 'text-left w-[42%] shrink-0 pr-3'
-    }`}>
+    <div
+      data-copy-region
+      className={
+        layout === 'pure_text'
+          ? 'relative z-20 text-center flex flex-col items-center justify-center max-w-[92%] mx-auto'
+          : 'text-left flex flex-col justify-center pr-3'
+      }
+      style={
+        layout !== 'pure_text' && safeArea
+          ? {
+              position: 'absolute',
+              left: `${safeArea.left}px`,
+              top: `${safeArea.top}px`,
+              width: `${Math.round(safeArea.width * (isLargeCreativeScale ? 0.49 : 0.46))}px`,
+              height: `${safeArea.height}px`,
+              zIndex: 20,
+            }
+          : undefined
+      }
+    >
       <h2
         contentEditable={!isExport && !!onUpdateText}
         suppressContentEditableWarning
         onBlur={(e) => onUpdateText?.('headline', e.currentTarget.textContent || '')}
-        className={`${isLargeCreativeScale ? 'text-[44px] font-extrabold tracking-tight leading-[1.12] mb-3' : 'text-[26px] font-extrabold tracking-tight leading-[1.15] mb-2'} drop-shadow-md outline-none focus:ring-1 focus:ring-blue-400 rounded px-1`}
+        className={`${isLargeCreativeScale ? 'text-[48px] font-black tracking-tight leading-[1.08] mb-3' : 'text-[30px] font-black tracking-tight leading-[1.10] mb-2'} drop-shadow-md outline-none focus:ring-1 focus:ring-blue-400 rounded px-1`}
         style={{
           color: resolvedTheme.headlineColor || '#FFFFFF',
           fontFamily: resolvedTheme.fontFamily,
@@ -216,7 +235,7 @@ export const CardView: React.FC<CardViewProps> = ({
               onUpdateText?.('subheadline', val);
             }
           }}
-          className={`${isLargeCreativeScale ? 'text-[20px] font-medium leading-[1.35]' : 'text-[13px] font-medium leading-[1.35]'} tracking-normal drop-shadow-sm outline-none focus:ring-1 focus:ring-blue-400 rounded px-1 ${
+          className={`${isLargeCreativeScale ? 'text-[20px] font-medium leading-[1.35]' : 'text-[13.5px] font-medium leading-[1.35]'} tracking-normal drop-shadow-sm outline-none focus:ring-1 focus:ring-blue-400 rounded px-1 ${
             !subheadline ? 'opacity-40 italic cursor-pointer' : ''
           }`}
           style={{
@@ -229,6 +248,28 @@ export const CardView: React.FC<CardViewProps> = ({
         >
           {subheadline || (!isExport && !!onUpdateText ? 'Add subheadline...' : '')}
         </p>
+      )}
+      {activeBadges.length > 0 && (
+        <div
+          className={`${isLargeCreativeScale ? 'mt-4 gap-2' : 'mt-2.5 gap-1.5'} flex flex-wrap ${
+            layout === 'pure_text' ? 'justify-center' : 'justify-start'
+          }`}
+        >
+          {activeBadges.map((badge, badgeIdx) => (
+            <span
+              key={`${badgeIdx}-${badge}`}
+              data-creative-badge="true"
+              className={`${
+                isLargeCreativeScale
+                  ? 'text-[13px] px-3 py-1'
+                  : 'text-[10.5px] px-2.5 py-0.5'
+              } font-semibold rounded-full bg-white/15 backdrop-blur-md border border-white/25 text-white whitespace-nowrap`}
+              style={{ fontFamily: resolvedTheme.fontFamily }}
+            >
+              {badge}
+            </span>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -268,12 +309,12 @@ export const CardView: React.FC<CardViewProps> = ({
               src={activeScreenshot}
               alt=""
               aria-hidden="true"
-              className="absolute inset-0 w-full h-full object-cover scale-110 blur-[64px] opacity-35 saturate-125"
+              className="absolute inset-0 w-full h-full object-cover scale-105 blur-[24px] opacity-45 saturate-[1.3]"
             />
             <div
               className="absolute inset-0"
               style={{
-                background: 'radial-gradient(ellipse 75% 80% at 50% 50%, rgba(7, 10, 20, 0.35) 0%, rgba(7, 10, 20, 0.72) 100%)',
+                background: 'linear-gradient(90deg, rgba(6, 16, 20, 0.72) 0%, rgba(6, 16, 20, 0.56) 48%, rgba(6, 16, 20, 0.16) 100%)',
               }}
             />
           </div>
@@ -287,20 +328,34 @@ export const CardView: React.FC<CardViewProps> = ({
             }}
           />
         )}
-        {bg.type !== 'solid' && (
-          isCreativeLayout ? (
-            <>
-              <div className="absolute -top-28 -left-24 w-[46%] h-[78%] bg-indigo-500/20 rounded-full blur-3xl" />
-              <div className="absolute -bottom-28 -right-24 w-[46%] h-[78%] bg-purple-500/20 rounded-full blur-3xl" />
-            </>
-          ) : (
-            <>
-              <div className="absolute -top-24 -left-24 w-72 h-72 bg-indigo-500/20 rounded-full blur-3xl" />
-              <div className="absolute -bottom-24 -right-24 w-80 h-80 bg-purple-500/20 rounded-full blur-3xl" />
-            </>
-          )
+        {bg.type !== 'solid' && !isCreativeLayout && (
+          <>
+            <div className="absolute -top-24 -left-24 w-72 h-72 bg-indigo-500/20 rounded-full blur-3xl" />
+            <div className="absolute -bottom-24 -right-24 w-80 h-80 bg-purple-500/20 rounded-full blur-3xl" />
+          </>
         )}
       </div>
+
+      {isCreativeLayout && layout !== 'pure_text' && activeAuxScreenshot && safeArea && safeArea.left >= 160 && (
+        <div
+          data-auxiliary-art="true"
+          className="pointer-events-none absolute z-10 flex items-center justify-start"
+          style={{
+            left: `${-Math.round(safeArea.left * 0.16)}px`,
+            top: '50%',
+            width: `${Math.round(safeArea.left * 0.96)}px`,
+            maxHeight: `${Math.round(baseCanvasHeight * 0.62)}px`,
+            transform: 'translateY(-50%) rotate(-6deg)',
+          }}
+        >
+          <img
+            src={activeAuxScreenshot}
+            alt=""
+            aria-hidden="true"
+            className="w-full h-auto max-h-full object-contain rounded-2xl opacity-40 ring-1 ring-white/15 shadow-2xl"
+          />
+        </div>
+      )}
 
       {cropRect && cropPreview !== 'none' && (
         <div data-crop-preview={cropPreview} className="pointer-events-none absolute inset-0 z-[25]">
@@ -371,34 +426,57 @@ export const CardView: React.FC<CardViewProps> = ({
       )}
 
       {isCreativeLayout && safeArea ? (
-        <div
-          className={`absolute z-20 flex ${
-            layout === 'pure_text'
-              ? 'flex-col items-center justify-center px-6'
-              : 'flex-row items-center justify-between gap-5 px-4'
-          }`}
-          style={{
-            left: `${safeArea.left}px`,
-            top: `${safeArea.top}px`,
-            width: `${safeArea.width}px`,
-            height: `${safeArea.height}px`,
-          }}
-        >
-          {creativeCopyRegion}
-          {layout !== 'pure_text' && (
-            <div data-device-region className="relative z-10 flex-1 h-full min-w-0 flex items-center justify-center">
-              <DeviceFrame
-                nativeWindow={false}
-                maxWidth={Math.round(safeArea.width * 0.56)}
-                maxHeight={Math.round(safeArea.height * 0.92)}
-                screenshot={activeScreenshot}
-                offset={computedOffset}
-                theme={resolvedTheme}
-                target={target}
-              />
-            </div>
-          )}
-        </div>
+        layout === 'pure_text' ? (
+          <div
+            className="absolute z-20 flex flex-col items-center justify-center px-6"
+            style={{
+              left: `${safeArea.left}px`,
+              top: `${safeArea.top}px`,
+              width: `${safeArea.width}px`,
+              height: `${safeArea.height}px`,
+            }}
+          >
+            {creativeCopyRegion}
+          </div>
+        ) : (() => {
+          const copyWidth = Math.round(safeArea.width * (isLargeCreativeScale ? 0.49 : 0.46));
+          const gap = isLargeCreativeScale ? 24 : 14;
+          const deviceLeft = safeArea.left + copyWidth + gap;
+          const rightPad = isLargeCreativeScale ? 44 : 24;
+          const deviceBoxW = Math.max(Math.round(safeArea.width * 0.48), baseCanvasWidth - deviceLeft - rightPad);
+          const verticalPad = target === 'ios_header_search_universal'
+            ? Math.max(72, Math.round(safeArea.top - 160))
+            : isLargeCreativeScale ? 44 : 36;
+          const deviceTop = verticalPad;
+          const deviceBoxH = target === 'ios_header_search_universal'
+            ? Math.min(baseCanvasHeight - 144, Math.round(safeArea.height + 340))
+            : baseCanvasHeight - verticalPad * 2;
+          return (
+            <>
+              {creativeCopyRegion}
+              <div
+                data-device-region
+                className="absolute z-20 flex items-center justify-center"
+                style={{
+                  left: `${deviceLeft}px`,
+                  top: `${deviceTop}px`,
+                  width: `${deviceBoxW}px`,
+                  height: `${deviceBoxH}px`,
+                }}
+              >
+                <DeviceFrame
+                  nativeWindow={false}
+                  maxWidth={deviceBoxW}
+                  maxHeight={deviceBoxH}
+                  screenshot={activeScreenshot}
+                  offset={computedOffset}
+                  theme={resolvedTheme}
+                  target={target}
+                />
+              </div>
+            </>
+          );
+        })()
       ) : (
         <>
           {/* Top Marketing Copy Section */}

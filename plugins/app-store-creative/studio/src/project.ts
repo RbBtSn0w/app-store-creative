@@ -79,6 +79,8 @@ export function resolveCard(config: CreativeConfig, card: CardConfig, target: Ta
     headline: localized.headline ?? variant.headline ?? card.headline,
     subheadline: localized.subheadline ?? variant.subheadline ?? card.subheadline,
     screenshot: localized.screenshot ?? variant.screenshot ?? card.screenshot,
+    auxiliaryScreenshot: localized.auxiliaryScreenshot ?? variant.auxiliaryScreenshot ?? card.auxiliaryScreenshot,
+    badges: localized.badges ?? variant.badges ?? card.badges,
     deviceOffset };
 }
 

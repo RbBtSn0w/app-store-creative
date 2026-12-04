@@ -55,3 +55,15 @@ describe('classifyPose', () => {
     expect(classifyPose({ rotateX: 12, rotateY: 5, scale: 1.15 })).toBe('custom');
   });
 });
+
+describe('creativeCopyIssues', () => {
+  it('detects prohibited pricing, URLs, and platform claims in badges as well as headlines', () => {
+    expect(creativeCopyIssues('Every Key Brings a Friend', 'Clean copy', ['26 Animals', 'Local-First'])).toEqual([]);
+    expect(creativeCopyIssues('Every Key Brings a Friend', 'Clean copy', ['50% off today'])).toEqual([
+      'Header/Search compliance: remove pricing, discounts, or trial offers',
+    ]);
+    expect(creativeCopyIssues('Every Key Brings a Friend', 'Clean copy', ['visit example.com'])).toEqual([
+      'Header/Search compliance: remove external URLs or web domains',
+    ]);
+  });
+});

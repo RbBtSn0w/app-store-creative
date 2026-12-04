@@ -38,9 +38,10 @@ _CREATIVE_RANKING_RE = re.compile(
 )
 
 
-def check_creative_copy_compliance(headline, subheadline=None):
+def check_creative_copy_compliance(headline, subheadline=None, badges=None):
     """Return App Review compliance violations for Header & Search Results copy."""
-    combined = " ".join(part for part in (headline, subheadline) if isinstance(part, str) and part.strip())
+    badge_parts = [item for item in (badges or []) if isinstance(item, str) and item.strip()] if isinstance(badges, list) else []
+    combined = " ".join(part for part in (headline, subheadline, *badge_parts) if isinstance(part, str) and part.strip())
     if not combined:
         return []
     violations = []
@@ -100,9 +101,14 @@ def atomic_json(path, data):
 def check_copy(fields, label):
     if not isinstance(fields, dict):
         raise ValueError(f"{label} must be an object")
-    for field in ('headline', 'subheadline', 'screenshot', 'layout'):
+    for field in ('headline', 'subheadline', 'screenshot', 'auxiliaryScreenshot', 'layout'):
         if field in fields and not isinstance(fields[field], str):
             raise ValueError(f"{label}.{field} must be text")
+    if 'badges' in fields:
+        badges = fields['badges']
+        if (not isinstance(badges, list) or len(badges) > 3
+                or any(not isinstance(item, str) or not item.strip() or len(item) > 40 for item in badges)):
+            raise ValueError(f"{label}.badges must be at most 3 nonempty strings of up to 40 characters")
     if 'inheritDefault' in fields and not isinstance(fields['inheritDefault'], bool):
         raise ValueError(f"{label}.inheritDefault must be a boolean")
     if 'deviceOffset' in fields:
@@ -474,7 +480,7 @@ def resolve_card(config, card, target, locale):
     localized = {**config.get('localizations', {}).get(locale, {}).get(card['id'], {}),
                  **variant.get('localizations', {}).get(locale, {})}
     result = {**card, **{k: v for k, v in variant.items() if k != 'localizations'}}
-    result.update({k: v for k, v in localized.items() if k in ('headline', 'subheadline', 'screenshot')})
+    result.update({k: v for k, v in localized.items() if k in ('headline', 'subheadline', 'screenshot', 'auxiliaryScreenshot', 'badges')})
     if 'deviceOffset' in card or 'deviceOffset' in variant:
         result['deviceOffset'] = {**card.get('deviceOffset', {}), **variant.get('deviceOffset', {})}
     return result, localized
@@ -531,6 +537,10 @@ def input_hashes(root, config, targets=None, locales=None):
                         if name or strict:
                             path = local_asset(root, name, config)
                             sources[name.lstrip('/') if imported_identity_for_hash(name) else str(path.relative_to(root.resolve()))] = digest(path.read_bytes())
+                        aux_name = resolved.get('auxiliaryScreenshot')
+                        if aux_name:
+                            aux_path = local_asset(root, aux_name, config)
+                            sources[aux_name.lstrip('/') if imported_identity_for_hash(aux_name) else str(aux_path.relative_to(root.resolve()))] = digest(aux_path.read_bytes())
                     bg = resolved.get('customBackground', config.get('theme', {}).get('background', {}))
                     if bg.get('type') == 'image':
                         name = bg.get('imageUrl')

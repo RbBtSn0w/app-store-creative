@@ -316,7 +316,9 @@ def _run_validation(
                 for card in contract.cards_for_target(config, target_name):
                     resolved, _ = contract.resolve_card(config, card, target_name, locale)
                     for violation in contract.check_creative_copy_compliance(
-                        resolved.get("headline"), resolved.get("subheadline")
+                        resolved.get("headline"),
+                        resolved.get("subheadline"),
+                        badges=resolved.get("badges"),
                     ):
                         errors.append(f"{locale}/{target_name}/{card['id']}: {violation}")
 

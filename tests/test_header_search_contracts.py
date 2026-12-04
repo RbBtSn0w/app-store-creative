@@ -21,6 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import asc_display_types
 import cpp_campaign
 import cpp_delivery
+import delivery_lifecycle
 import export_engine
 import ppo_assessment
 import ppo_experiment
@@ -441,6 +442,32 @@ class TestHeaderAndSearchContracts(unittest.TestCase):
             self.assertIn("PRODUCT_PAGE_HEADER_ASSET", cmds)
             self.assertIn("APP_STORE_SEARCH_RESULTS_ASSET", cmds)
             self.assertIn("asc product-pages experiments treatments localizations placements create", cmds)
+
+    def test_creative_badges_and_auxiliary_screenshot_contract_and_provenance(self):
+        self.assertEqual(
+            studio_contract.check_creative_copy_compliance("Clean Header", "Clean Sub", ["26 Animals", "Local-First"]),
+            [],
+        )
+        violations = studio_contract.check_creative_copy_compliance(
+            "Clean Header", "Clean Sub", ["50% off", "visit example.com"]
+        )
+        self.assertTrue(any("pricing" in v for v in violations))
+        self.assertTrue(any("external URLs" in v for v in violations))
+
+        cfg = _base_config()
+        header_card = next(c for c in cfg["cards"] if c["id"] == "00-header")
+        header_card["auxiliaryScreenshot"] = "/api/inputs/abc123/capture.png"
+        header_card["badges"] = ["A-Z Animals", "No Ads"]
+        self.assertEqual(studio_contract.check_config(cfg)["project"]["id"], "demo-app")
+
+        bad_badges = json.loads(json.dumps(cfg))
+        bad_badges["cards"][2]["badges"] = ["One", "Two", "Three", "Four"]
+        with self.assertRaisesRegex(ValueError, "at most 3"):
+            studio_contract.check_config(bad_badges)
+
+        rewritten = delivery_lifecycle.portable_recipe(cfg, {"api/inputs/abc123/capture.png"})
+        rewritten_header = next(c for c in rewritten["cards"] if c["id"] == "00-header")
+        self.assertEqual(rewritten_header["auxiliaryScreenshot"], "inputs/api/inputs/abc123/capture.png")
 
 
 if __name__ == "__main__":

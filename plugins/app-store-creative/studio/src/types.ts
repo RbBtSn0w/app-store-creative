@@ -279,6 +279,8 @@ export interface LocalizedCard {
   headline?: string;
   subheadline?: string;
   screenshot?: string;
+  auxiliaryScreenshot?: string;
+  badges?: string[];
   inheritDefault?: boolean;
 }
 
@@ -286,6 +288,8 @@ export interface CardVariant {
   headline?: string;
   subheadline?: string;
   screenshot?: string;
+  auxiliaryScreenshot?: string;
+  badges?: string[];
   layout?: CardConfig['layout'];
   deviceOffset?: CardOffset;
   localizations?: Record<string, LocalizedCard>;
@@ -296,6 +300,8 @@ export interface CardConfig {
   headline: string;
   subheadline?: string;
   screenshot?: string;
+  auxiliaryScreenshot?: string;
+  badges?: string[];
   layout?:
     | 'mac_native_hero'
     | 'mac_native_left'

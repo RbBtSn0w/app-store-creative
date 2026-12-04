@@ -201,6 +201,36 @@ describe('landscape, iPhone Duo, and App Clip card layouts', () => {
     expect(exported).toContain('data-creative-backdrop="image-scrim"');
     expect(exported).not.toContain('data-crop-preview');
   });
+
+  it('renders creative badges, left-flank auxiliary art, expands hero area beyond Safe Area, and omits neon purple orbs', () => {
+    const markup = renderToStaticMarkup(
+      <CardView
+        card={{
+          id: 'editorial-header',
+          headline: 'Every Key Brings a Friend',
+          subheadline: 'Bilingual phonics',
+          screenshot: '/hero.png',
+          auxiliaryScreenshot: '/picnic.png',
+          badges: ['26 Animal Friends', 'No Ads · Local-First'],
+        }}
+        index={0}
+        target="ios_product_page_header"
+        theme={{ background: { type: 'gradient', colors: ['#09222B', '#2B6E4F'] } }}
+        isExport
+      />
+    );
+    expect(markup).toContain('data-creative-badge="true"');
+    expect(markup).toContain('26 Animal Friends');
+    expect(markup).toContain('No Ads · Local-First');
+    expect(markup).toContain('data-auxiliary-art="true"');
+    expect(markup).toContain('/picnic.png');
+    expect(markup).not.toContain('bg-indigo-500/20');
+    expect(markup).not.toContain('bg-purple-500/20');
+    // Copy sits on left half of Safe Area (548.5px), hero showcase starts clear of copy and spans right Auxiliary Area (976px + ~900px)
+    expect(markup).toContain('left:548.5px');
+    expect(markup).toContain('left:975.5px');
+    expect(markup).toContain('width:900.5px');
+  });
 });
 
 

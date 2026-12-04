@@ -21,8 +21,9 @@ const CREATIVE_URL_RE = /(?:https?:\/\/\S+|\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b
 const CREATIVE_PLATFORM_RE = /(?:\bAndroid\b|\bGoogle\s+Play\b|\bPlay\s+Store\b|\bWindows\s+PC\b)/i;
 const CREATIVE_RANKING_RE = /(?:(?:#\s*1|\bNo\.\s*1)\s+(?:App|in\s+the\s+App\s+Store)\b|\bEditor'?s\s+Choice\b)/i;
 
-export function creativeCopyIssues(headline: string, subheadline?: string): string[] {
-  const combined = [headline, subheadline === 'Add subheadline...' ? '' : subheadline].filter(Boolean).join(' ').trim();
+export function creativeCopyIssues(headline: string, subheadline?: string, badges?: string[]): string[] {
+  const badgeParts = Array.isArray(badges) ? badges.filter(b => typeof b === 'string' && b.trim()) : [];
+  const combined = [headline, subheadline === 'Add subheadline...' ? '' : subheadline, ...badgeParts].filter(Boolean).join(' ').trim();
   if (!combined) return [];
   const findings: string[] = [];
   if (CREATIVE_PRICE_RE.test(combined)) {
@@ -59,7 +60,7 @@ export function layoutIssues(bounds: Region, texts: Region[], copy?: Region, dev
 }
 
 export function reviewCard(element: Element): string[] {
-  const texts = Array.from(element.querySelectorAll('h2, p'));
+  const texts = Array.from(element.querySelectorAll('h2, p, [data-creative-badge]'));
   const innerContent = element.querySelector('[data-native-window="true"] img, [data-device-frame] .overflow-hidden, [data-device-frame]');
   const safeArea = element.querySelector('[data-safe-area]')?.getBoundingClientRect();
   const findings = layoutIssues(element.getBoundingClientRect(), texts.map(text => text.getBoundingClientRect()),
@@ -68,9 +69,10 @@ export function reviewCard(element: Element): string[] {
     safeArea);
   const headlineText = element.querySelector('h2')?.textContent?.trim() || '';
   const subText = element.querySelector('p')?.textContent?.trim() || '';
+  const badgeTexts = Array.from(element.querySelectorAll('[data-creative-badge]')).map(el => el.textContent?.trim() || '').filter(Boolean);
   if (!headlineText) findings.push('Enter a headline before exporting');
   if (element.hasAttribute('data-creative-placement')) {
-    findings.push(...creativeCopyIssues(headlineText, subText));
+    findings.push(...creativeCopyIssues(headlineText, subText, badgeTexts));
   }
   if (texts.some(text => text.scrollWidth > text.clientWidth + 1)) {
     findings.push('Text exceeds its available width; shorten the copy');

@@ -106,7 +106,7 @@ def portable_recipe(config, input_names):
         if isinstance(value, dict):
             updated = {}
             for key, item in value.items():
-                if key in ('screenshot', 'source', 'imageUrl', 'audioSource', 'audio_source') and isinstance(item, str):
+                if key in ('screenshot', 'auxiliaryScreenshot', 'source', 'imageUrl', 'audioSource', 'audio_source') and isinstance(item, str):
                     clean = item.lstrip('/')
                     sanitized = sanitize_archive_input_path(clean)
                     if clean in input_names:

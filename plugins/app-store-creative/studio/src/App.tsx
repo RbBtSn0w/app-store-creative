@@ -790,7 +790,7 @@ export const App: React.FC = () => {
                       <textarea rows={2} value={resolved.subheadline || ''} onChange={event => mutate({ subheadline: event.target.value })} className="w-full text-xs" />
                     </div>
                     {isCreativeAssetTarget(target) && (() => {
-                      const creativeCompliance = creativeCopyIssues(resolved.headline, resolved.subheadline);
+                      const creativeCompliance = creativeCopyIssues(resolved.headline, resolved.subheadline, resolved.badges);
                       return creativeCompliance.length > 0 ? (
                         <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-400/30 text-[11px] text-amber-200 space-y-1">
                           <div className="font-semibold">Header/Search Copy Compliance</div>

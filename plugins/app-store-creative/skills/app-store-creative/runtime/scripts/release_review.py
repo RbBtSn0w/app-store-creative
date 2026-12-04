@@ -35,6 +35,8 @@ def placements(config, source_hash, targets=None):
                 uses_capture = data.get('layout') != 'pure_text'
                 if uses_capture:
                     sources['Capture'] = data.get('screenshot')
+                if data.get('auxiliaryScreenshot'):
+                    sources['Auxiliary'] = data.get('auxiliaryScreenshot')
                 bg = data.get('customBackground', design['theme'].get('background', {}))
                 if bg.get('type') == 'image':
                     sources['Background'] = bg.get('imageUrl')

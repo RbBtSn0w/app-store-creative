@@ -236,6 +236,20 @@
             "type": "string",
             "description": "Relative path to raw source screenshot image"
           },
+          "auxiliaryScreenshot": {
+            "type": "string",
+            "description": "Optional secondary raw source capture displayed in the left Auxiliary Art Area on creative placements."
+          },
+          "badges": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "description": "Optional short marketing trust pills rendered below subheadline on Header/Search placements."
+          },
           "layout": {
             "type": "string",
             "enum": [
@@ -402,6 +416,19 @@
                   "type": "string",
                   "description": "Relative path to raw source screenshot image"
                 },
+                "auxiliaryScreenshot": {
+                  "type": "string",
+                  "description": "Optional secondary raw source capture displayed in the left Auxiliary Art Area on creative placements."
+                },
+                "badges": {
+                  "type": "array",
+                  "maxItems": 3,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  }
+                },
                 "layout": {
                   "type": "string",
                   "enum": [
@@ -471,6 +498,18 @@
                       "screenshot": {
                         "type": "string",
                         "description": "Relative path to the product capture for this locale"
+                      },
+                      "auxiliaryScreenshot": {
+                        "type": "string"
+                      },
+                      "badges": {
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40
+                        }
                       },
                       "inheritDefault": {
                         "type": "boolean",
@@ -710,6 +749,18 @@
             "screenshot": {
               "type": "string",
               "description": "Relative path to the product capture for this locale"
+            },
+            "auxiliaryScreenshot": {
+              "type": "string"
+            },
+            "badges": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              }
             },
             "inheritDefault": {
               "type": "boolean",
