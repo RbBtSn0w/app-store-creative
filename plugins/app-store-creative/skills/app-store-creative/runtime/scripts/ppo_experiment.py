@@ -356,6 +356,10 @@ def compile_ppo_handoff(
     # Verify baseline delivery directory
     baseline_exists = base_del_path.is_dir()
 
+    preview_locales = (base_config.get("previewVideo") or {}).get("locales")
+    global_preview_locales = list(
+        preview_locales or base_config.get("project", {}).get("locales") or ["en-US"]
+    )
     treatments_payload = []
     for treat_id, treat_def in exp.treatments.items():
         treat_del_id = treatment_deliveries.get(treat_id)
@@ -372,7 +376,7 @@ def compile_ppo_handoff(
         if media_dir and media_dir.is_dir():
             locales = sorted([p.name for p in media_dir.iterdir() if p.is_dir() and p.name != "preview"])
             if not locales and (media_dir / "preview" / "app_preview.mp4").is_file():
-                locales = list(base_config.get("project", {}).get("locales", ["en-US"]))
+                locales = list(global_preview_locales)
 
         treatments_payload.append({
             "id": treat_id,
@@ -453,6 +457,7 @@ def compile_ppo_handoff(
                     ]
                 )
                 media_root = Path(treat['delivery_path'] or '<DELIVERY_PATH>') / 'media'
+                global_preview_allowed = loc in global_preview_locales
                 if not policy and not creative_targets:
                     cfg_targets = list(base_config.get('targets', []))
                     if (
@@ -460,7 +465,10 @@ def compile_ppo_handoff(
                         and cfg_targets[0] in IOS_CREATIVE_VIDEO_TARGETS
                         and (
                             (directory / 'preview' / 'app_preview.mp4').is_file()
-                            or (media_root / 'preview' / 'app_preview.mp4').is_file()
+                            or (
+                                global_preview_allowed
+                                and (media_root / 'preview' / 'app_preview.mp4').is_file()
+                            )
                         )
                     ):
                         creative_targets = [cfg_targets[0]]
@@ -470,10 +478,9 @@ def compile_ppo_handoff(
                     if c_target in IOS_CREATIVE_VIDEO_TARGETS:
                         vid_candidates.append(c_dir / 'preview' / 'app_preview.mp4')
                         if len(targets) == 0 and len(creative_targets) == 1:
-                            vid_candidates.extend([
-                                directory / 'preview' / 'app_preview.mp4',
-                                media_root / 'preview' / 'app_preview.mp4',
-                            ])
+                            vid_candidates.append(directory / 'preview' / 'app_preview.mp4')
+                            if global_preview_allowed:
+                                vid_candidates.append(media_root / 'preview' / 'app_preview.mp4')
                     vid_file = next((cand for cand in vid_candidates if cand.is_file()), None)
                     png_files = sorted(c_dir.glob('*.png')) if c_dir.is_dir() else []
                     has_vid = vid_file is not None

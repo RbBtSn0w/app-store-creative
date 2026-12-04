@@ -519,6 +519,60 @@ class TestHeaderAndSearchContracts(unittest.TestCase):
             self.assertIn("media/preview/app_preview.mp4", cmds2)
             self.assertIn("PRODUCT_PAGE_HEADER_ASSET", cmds2)
 
+    def test_ppo_handoff_global_preview_respects_preview_video_locales(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir)
+            cfg = {
+                "project": {
+                    "id": "demo-app",
+                    "name": "Demo App",
+                    "bundleId": "com.example.demo",
+                    "locales": ["en-US", "fr-FR"],
+                },
+                "targets": ["ios_product_page_header"],
+                "publishing": {"platform": "IOS", "appId": "123456789", "version": "1.0", "versionId": "v1"},
+                "cards": [
+                    {"id": "00-header", "headline": "Hero", "targets": ["ios_product_page_header"]},
+                ],
+                "previewVideo": {"enabled": True, "source": "captures/loop.mp4", "locales": ["en-US"]},
+                "experiments": {
+                    "header_video_cro": {
+                        "name": "Header Video CRO",
+                        "trafficProportion": 25,
+                        "hypothesis": "Motion header boosts conversion",
+                        "control": {"cardOrder": ["00-header"]},
+                        "treatments": {"vid": {"name": "Motion", "cardOrder": ["00-header"]}},
+                    }
+                },
+            }
+            # Case A: Both locale screenshots exist + global media/preview/app_preview.mp4
+            treat_media = repo / "creative-releases" / "demo-app" / "IOS" / "1.0" / "del_mixed" / "media"
+            for loc in ("en-US", "fr-FR"):
+                (treat_media / loc / "ios_product_page_header").mkdir(parents=True)
+                (treat_media / loc / "ios_product_page_header" / "00-header.png").write_bytes(_make_rgb_png(3840, 1646))
+            (treat_media / "preview").mkdir(parents=True)
+            (treat_media / "preview" / "app_preview.mp4").write_bytes(b"mp4-global")
+
+            h_mixed = ppo_experiment.compile_ppo_handoff(repo, cfg, "header_video_cro", "<BASE>", {"vid": "del_mixed"})
+            cmds_mixed = "\n".join(h_mixed["asc_execution_plan"])
+            self.assertIn("asc asset-library videos upload", cmds_mixed)
+            self.assertIn("media/preview/app_preview.mp4", cmds_mixed)
+            self.assertIn("--video-id '<ASSET_ID>'", cmds_mixed)
+            self.assertIn("asc asset-library images upload", cmds_mixed)
+            self.assertIn("fr-FR/ios_product_page_header/00-header.png", cmds_mixed)
+            self.assertIn("--image-id '<ASSET_ID>'", cmds_mixed)
+
+            # Case B: Only global media/preview/app_preview.mp4 without locale directories
+            treat_only_glob = repo / "creative-releases" / "demo-app" / "IOS" / "1.0" / "del_only_glob" / "media"
+            (treat_only_glob / "preview").mkdir(parents=True)
+            (treat_only_glob / "preview" / "app_preview.mp4").write_bytes(b"mp4-global")
+
+            h_glob = ppo_experiment.compile_ppo_handoff(repo, cfg, "header_video_cro", "<BASE>", {"vid": "del_only_glob"})
+            self.assertEqual(h_glob["treatments"][0]["locales"], ["en-US"])
+            cmds_glob = "\n".join(h_glob["asc_execution_plan"])
+            self.assertIn("--locale en-US", cmds_glob)
+            self.assertNotIn("--locale fr-FR", cmds_glob)
+
 
 if __name__ == "__main__":
     unittest.main()
