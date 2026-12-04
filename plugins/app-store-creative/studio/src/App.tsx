@@ -3,7 +3,7 @@ import { CaptureCopy } from './CaptureCopy';
 import { OpeningStory } from './OpeningStory';
 import { CardView } from './components/CardView';
 import { CreativeConfig, type CreativeCropPreview, TargetDevice, TARGET_DIMENSIONS, isCreativeAssetTarget, publishingPlatformForTarget, targetPlatform, CardConfig, CardOffset } from './types';
-import { cardsForTarget, creativeTargetConflict, defaultCardLayout, localizedFields, resolveCard, toggleCreativeTarget, updateVariant } from './project';
+import { cardsForTarget, createTextCard, creativeTargetConflict, defaultCardLayout, localizedFields, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
 import { releaseState } from './releaseState';
 import { ExportView } from './ExportView';
 import { STYLE_PRESETS } from './stylePresets';
@@ -252,19 +252,28 @@ export const App: React.FC = () => {
   };
   const importFiles = async (files: FileList | File[], replace = false) => {
     if (!state.current) return;
-    setOperation('import'); setBusy(true); setError('');
+    const fileList = Array.from(files);
+    if (!fileList.length) return;
     const assignmentTarget = target, assignmentLocale = locale;
+    const isSingleSlotCreative = isCreativeAssetTarget(assignmentTarget);
+    const importError = validateImportFileCount(assignmentTarget, fileList.length);
+    if (importError) {
+      setError(importError);
+      return;
+    }
+    setOperation('import'); setBusy(true); setError('');
     const visibleAtStart = cardsForTarget(state.current, assignmentTarget);
     const assignmentId = visibleAtStart.find(card => card.id === selected)?.id || visibleAtStart[0]?.id || '';
+    let createdSlotId = '';
     try {
-      for (const [index, file] of Array.from(files).entries()) {
+      for (const [index, file] of fileList.entries()) {
         const { body } = await request('/api/assets', { name: file.name, data: await fileData(file) });
-        let id = assignmentId;
-        const isSingleSlotCreative = isCreativeAssetTarget(assignmentTarget);
-        if (isSingleSlotCreative && visibleAtStart.length >= 1) {
-          id = visibleAtStart[0].id;
+        let id = assignmentId || createdSlotId;
+        if (isSingleSlotCreative && id) {
+          // Reuse the single slot for Header/Search targets
         } else if (!replace || index > 0 || !id) {
           id = `card-${crypto.randomUUID().slice(0, 8)}`;
+          if (isSingleSlotCreative) createdSlotId = id;
           const useScopedTarget = assignmentTarget === 'app_clip_header' || isSingleSlotCreative || state.current.cards.some(c => !!c.targets?.length);
           const newCard: CardConfig = { id, headline: file.name.replace(/\.[^.]+$/, ''),
             layout: defaultCardLayout(assignmentTarget),
@@ -668,18 +677,14 @@ export const App: React.FC = () => {
               {isCreativeAssetTarget(target)
                 ? (visibleCards.length >= 1 ? 'Replace slot capture' : 'Add slot capture')
                 : 'Add real captures'}
-              <input type="file" accept="image/png,image/jpeg" multiple disabled={busy || saving} onChange={event => { if (event.target.files) void importFiles(event.target.files); event.target.value = ''; }} />
+              <input type="file" accept="image/png,image/jpeg" multiple={!isCreativeAssetTarget(target)} disabled={busy || saving} onChange={event => { if (event.target.files) void importFiles(event.target.files); event.target.value = ''; }} />
             </label>
             {isCreativeAssetTarget(target) && visibleCards.length >= 1 && (
               <p className="text-[11px] text-white/50">Header/Search placements allow 1 asset per locale.</p>
             )}
             <button className="w-full text-xs" disabled={busy || saving || (isCreativeAssetTarget(target) && visibleCards.length >= 1)} onClick={() => {
               const id = `card-${crypto.randomUUID().slice(0, 8)}`;
-              const useScoped = target === 'app_clip_header' || isCreativeAssetTarget(target) || config.cards.some(c => !!c.targets?.length);
-              edit(current => ({ ...current, cards: [...current.cards, {
-                id, headline: 'Your headline', layout: defaultCardLayout(target),
-                ...(useScoped ? { targets: [target] } : {}),
-              }] }));
+              edit(current => ({ ...current, cards: [...current.cards, createTextCard(current, target, id)] }));
               setSelected(id);
             }}>Add text card</button>
             {visibleCards.length >= 2 && <OpeningStory key={`${target}:${JSON.stringify(visibleCards.map(card => card.id))}`}

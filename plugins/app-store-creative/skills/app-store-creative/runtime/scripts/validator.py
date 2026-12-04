@@ -508,6 +508,10 @@ def _run_validation(
                 valid_fps = abs(fps - 30.0) <= 0.1 or abs(fps - 60.0) <= 0.1
                 if not 4.95 <= duration <= 30.05 or not valid_fps:
                     raise ValueError("Creative asset video requires 5-30 seconds at 30 fps or 60 fps")
+                if inferred_target == "ios_product_page_header":
+                    header_size = asc_display_types.default_preview_dimensions("ios_product_page_header")
+                    if (width, height) != header_size:
+                        raise ValueError(f"Header video must be {header_size[0]}x{header_size[1]}")
                 if inferred_target == "ios_search_results" and not asc_display_types.is_valid_search_results_dimensions(width, height):
                     raise ValueError("Search Results video must use a 3:2 resolution between 1920x1280 and 3840x2560")
                 if (width, height) != expected_size:

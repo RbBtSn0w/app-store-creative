@@ -469,6 +469,56 @@ class TestHeaderAndSearchContracts(unittest.TestCase):
         rewritten_header = next(c for c in rewritten["cards"] if c["id"] == "00-header")
         self.assertEqual(rewritten_header["auxiliaryScreenshot"], "inputs/api/inputs/abc123/capture.png")
 
+    def test_universal_swap_hint_and_ppo_unscoped_creative_video_paths(self):
+        spec = asc_display_types.asc_upload_spec("ios_header_search_universal", "screenshot")
+        hint = spec["standalone_swap_hint"]
+        self.assertIn("--placement-type PRODUCT_PAGE_HEADER_ASSET --placement-id <OLD_PRODUCT_PAGE_HEADER_ASSET_PLACEMENT_ID>", hint)
+        self.assertIn("--placement-type APP_STORE_SEARCH_RESULTS_ASSET --placement-id <OLD_APP_STORE_SEARCH_RESULTS_ASSET_PLACEMENT_ID>", hint)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir)
+            cfg = {
+                "project": {"id": "demo-app", "name": "Demo App", "bundleId": "com.example.demo", "locales": ["en-US"]},
+                "targets": ["ios_product_page_header"],
+                "publishing": {"platform": "IOS", "appId": "123456789", "version": "1.0", "versionId": "v1"},
+                "cards": [
+                    {"id": "00-header", "headline": "Hero", "targets": ["ios_product_page_header"]},
+                ],
+                "previewVideo": {"enabled": True, "source": "captures/loop.mp4"},
+                "experiments": {
+                    "header_video_cro": {
+                        "name": "Header Video CRO",
+                        "trafficProportion": 25,
+                        "hypothesis": "Motion header boosts conversion",
+                        "control": {"cardOrder": ["00-header"]},
+                        "treatments": {"vid": {"name": "Motion", "cardOrder": ["00-header"]}},
+                    }
+                },
+            }
+            # 1) Locale-scoped preview: media/en-US/preview/app_preview.mp4
+            treat1_media = repo / "creative-releases" / "demo-app" / "IOS" / "1.0" / "del_loc" / "media"
+            (treat1_media / "en-US" / "ios_product_page_header").mkdir(parents=True)
+            (treat1_media / "en-US" / "ios_product_page_header" / "00-header.png").write_bytes(_make_rgb_png(3840, 1646))
+            (treat1_media / "en-US" / "preview").mkdir(parents=True)
+            (treat1_media / "en-US" / "preview" / "app_preview.mp4").write_bytes(b"mp4-locale")
+
+            h1 = ppo_experiment.compile_ppo_handoff(repo, cfg, "header_video_cro", "<BASE>", {"vid": "del_loc"})
+            cmds1 = "\n".join(h1["asc_execution_plan"])
+            self.assertIn("asc asset-library videos upload", cmds1)
+            self.assertIn("en-US/preview/app_preview.mp4", cmds1)
+            self.assertIn("--video-id '<ASSET_ID>'", cmds1)
+
+            # 2) Global unscoped preview: media/preview/app_preview.mp4 (even without locale dir)
+            treat2_media = repo / "creative-releases" / "demo-app" / "IOS" / "1.0" / "del_glob" / "media"
+            (treat2_media / "preview").mkdir(parents=True)
+            (treat2_media / "preview" / "app_preview.mp4").write_bytes(b"mp4-global")
+
+            h2 = ppo_experiment.compile_ppo_handoff(repo, cfg, "header_video_cro", "<BASE>", {"vid": "del_glob"})
+            cmds2 = "\n".join(h2["asc_execution_plan"])
+            self.assertIn("asc asset-library videos upload", cmds2)
+            self.assertIn("media/preview/app_preview.mp4", cmds2)
+            self.assertIn("PRODUCT_PAGE_HEADER_ASSET", cmds2)
+
 
 if __name__ == "__main__":
     unittest.main()

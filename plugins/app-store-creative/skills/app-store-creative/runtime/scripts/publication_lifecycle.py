@@ -93,11 +93,35 @@ def _resolve_poster_time_code(asset_path, config):
     return time_code
 
 
+def _creative_asset_slots(asset, config):
+    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS, IOS_CREATIVE_VIDEO_TARGETS
+    role = asset.get('role')
+    if role not in ('screenshot', 'preview'):
+        return []
+    path = asset.get('path', '')
+    parts = path.split('/')
+    if len(parts) >= 4 and parts[0] == 'media' and parts[2] in IOS_CREATIVE_ASSET_TARGETS:
+        if role == 'preview' and parts[2] not in IOS_CREATIVE_VIDEO_TARGETS:
+            return []
+        return [(parts[1], parts[2])]
+    if role == 'preview':
+        cfg_targets = list(config.get('targets', []))
+        if len(cfg_targets) == 1 and cfg_targets[0] in IOS_CREATIVE_VIDEO_TARGETS:
+            creative_target = cfg_targets[0]
+            if len(parts) == 4 and parts[0] == 'media' and parts[2] == 'preview':
+                return [(parts[1], creative_target)]
+            if len(parts) == 3 and parts[0] == 'media' and parts[1] == 'preview':
+                locales = list(config.get('project', {}).get('locales') or ['en-US'])
+                return [(loc, creative_target) for loc in locales]
+    return []
+
+
 def publication_assets(manifest, config, package=None, prefix='', target=None):
     from asc_display_types import IOS_CREATIVE_ASSET_TARGETS, IOS_CREATIVE_PLACEMENT_TYPES
     assets = []
     selected = manifest['assets']
-    if target and target.get('kind') == 'customProductPageVersion':
+    is_cpp = bool(target and target.get('kind') == 'customProductPageVersion')
+    if is_cpp:
         from record_primitives import safe_id
         locale, device = safe_id(target['locale']), safe_id(target['target'])
         indexed = {a['artifact_id']: a for a in selected}
@@ -122,16 +146,30 @@ def publication_assets(manifest, config, package=None, prefix='', target=None):
                     raise ValueError('CPP preview needs an unambiguous sealed locale and device')
             used.add(asset['artifact_id'])
             selected.append(asset)
+    else:
+        preview_creative_slots = {
+            slot
+            for item in selected
+            if item.get('role') == 'preview'
+            for slot in _creative_asset_slots(item, config)
+        }
+        selected = [
+            item for item in selected
+            if not (
+                item.get('role') == 'screenshot'
+                and any(slot in preview_creative_slots for slot in _creative_asset_slots(item, config))
+            )
+        ]
     for asset in selected:
         metadata = {key: asset[key] for key in ('path', 'artifact_id', 'role', 'sha256')}
         metadata['path'] = prefix + asset['path']
         if asset['role'] == 'screenshot' and '/app_clip_header/' in f"/{asset['path']}":
             metadata['surface'] = 'app_clip_header'
-        for creative_target in sorted(IOS_CREATIVE_ASSET_TARGETS):
-            if f'/{creative_target}/' in f"/{asset['path']}":
-                metadata['surface'] = 'creative_assets'
-                metadata['placement_types'] = list(IOS_CREATIVE_PLACEMENT_TYPES[creative_target])
-                break
+        slots = _creative_asset_slots(asset, config)
+        if slots:
+            creative_target = slots[0][1]
+            metadata['surface'] = 'creative_assets'
+            metadata['placement_types'] = list(IOS_CREATIVE_PLACEMENT_TYPES[creative_target])
         if package is not None:
             with (package / asset['path']).open('rb') as stream:
                 metadata['source_checksum'] = hashlib.file_digest(stream, 'md5').hexdigest()
@@ -143,25 +181,17 @@ def publication_assets(manifest, config, package=None, prefix='', target=None):
 
 def compile_creative_asset_manifest(manifest, config, prefix=''):
     """Compile an `asc asset-library manifest` (schemaVersion 1) for Header and Search Results."""
-    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS, IOS_CREATIVE_PLACEMENT_TYPES
+    from asc_display_types import IOS_CREATIVE_PLACEMENT_TYPES
 
     grouped = {}
     ordered_keys = []
     for asset in manifest.get('assets', []):
         role = asset.get('role')
-        if role not in ('screenshot', 'preview'):
-            continue
-        parts = asset.get('path', '').split('/')
-        if len(parts) < 4 or parts[0] != 'media':
-            continue
-        locale, target_name = parts[1], parts[2]
-        if target_name not in IOS_CREATIVE_ASSET_TARGETS:
-            continue
-        key = (locale, target_name)
-        if key not in grouped:
-            grouped[key] = {}
-            ordered_keys.append(key)
-        grouped[key][role] = asset
+        for key in _creative_asset_slots(asset, config):
+            if key not in grouped:
+                grouped[key] = {}
+                ordered_keys.append(key)
+            grouped[key][role] = asset
 
     entries = []
     for locale, target_name in ordered_keys:
@@ -966,16 +996,18 @@ class PublicationOperations:
                     (plan.get('archive_policy') or {}).get('mediaMode')
                     or (plan.get('retrieval_proof') or {}).get('media_mode')
                 )
+                approved_ids = {a['artifact_id'] for a in plan.get('assets', [])}
                 if media_mode == 'local':
                     delivery = self._read('deliveries', plan['delivery_id'])
                     pkg = self.delivery_path(delivery)
                     mf = json.loads((pkg / 'manifest.json').read_text())
+                    scoped_mf = {**mf, 'assets': [a for a in mf.get('assets', []) if a.get('artifact_id') in approved_ids]}
                     local_dir = self.paths.publications / publication_id / 'local_delivery'
                     if not (local_dir / 'manifest.json').exists():
                         self._generate_local_delivery(publication_id, plan['delivery_id'], plan['target'], mf, pkg)
                     result['local_delivery_path'] = str(local_dir)
                     creative_mf = compile_creative_asset_manifest(
-                        mf, json.loads((pkg / 'recipe/config.json').read_text()), prefix='local_delivery/'
+                        scoped_mf, json.loads((pkg / 'recipe/config.json').read_text()), prefix='local_delivery/'
                     )
                     if creative_mf is not None:
                         cm_path = self.paths.publications / publication_id / 'creative-assets.manifest.json'
@@ -992,18 +1024,22 @@ class PublicationOperations:
                     pkg = self.delivery_path(delivery)
                     mf = json.loads((pkg / 'manifest.json').read_text())
                     cfg = json.loads((pkg / 'recipe/config.json').read_text())
-                    creative_mf = compile_creative_asset_manifest(mf, cfg, prefix='')
+                    scoped_mf = {**mf, 'assets': [a for a in mf.get('assets', []) if a.get('artifact_id') in approved_ids]}
+                    creative_mf = compile_creative_asset_manifest(scoped_mf, cfg, prefix='')
                     if creative_mf is not None:
+                        is_full_selection = len(scoped_mf['assets']) == len(mf.get('assets', []))
                         embedded_cm = pkg / 'creative-assets.manifest.json'
-                        if embedded_cm.is_file():
+                        if embedded_cm.is_file() and (
+                            is_full_selection or embedded_cm.read_bytes() == canonical(creative_mf)
+                        ):
                             if embedded_cm.is_symlink() or embedded_cm.resolve() != embedded_cm:
                                 raise ValueError('Sealed creative manifest path is symlinked')
                             if embedded_cm.read_bytes() != canonical(creative_mf):
                                 raise ValueError('Sealed creative manifest differs from publication plan')
                             result['creative_manifest_path'] = str(embedded_cm)
                         else:
-                            # Legacy sealed deliveries lack an embedded manifest; stage downward inside external workspace
-                            # because `asc asset-library manifest` rejects `..` traversal above the manifest directory.
+                            # Stage a selection-specific downward manifest inside external workspace
+                            # for legacy deliveries or subset (e.g., CPP) publications because `asc` rejects `..`.
                             from safe_staging import clone_or_copy
                             ws_root = self.paths.workspace.resolve()
                             stage_dir = ws_root / 'publications' / publication_id / 'creative-assets'

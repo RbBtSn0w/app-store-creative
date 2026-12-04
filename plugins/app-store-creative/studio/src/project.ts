@@ -126,3 +126,27 @@ export function updateVariant(config: CreativeConfig, id: string, target: Target
     };
   }) };
 }
+
+export function validateImportFileCount(target: TargetDevice, fileCount: number): string | null {
+  if (isCreativeAssetTarget(target) && fileCount > 1) {
+    return 'Header and Search Results placements accept only 1 capture at a time.';
+  }
+  return null;
+}
+
+export function createTextCard(
+  config: CreativeConfig,
+  target: TargetDevice,
+  id: string,
+): CardConfig {
+  const useScoped =
+    target === 'app_clip_header' ||
+    isCreativeAssetTarget(target) ||
+    config.cards.some(c => !!c.targets?.length);
+  return {
+    id,
+    headline: 'Your headline',
+    layout: 'pure_text',
+    ...(useScoped ? { targets: [target] } : {}),
+  };
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardsForTarget, creativeTargetConflict, defaultCardLayout, resolveCard, toggleCreativeTarget, updateVariant } from './project';
+import { cardsForTarget, createTextCard, creativeTargetConflict, defaultCardLayout, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
 import { publishingPlatformForTarget, targetPlatform, type CreativeConfig } from './types';
 
 const config: CreativeConfig = {
@@ -232,6 +232,20 @@ describe('reviewed target and locale assignments', () => {
     const resolvedZh = resolveCard(withAux, withAux.cards[0], 'ios_product_page_header', 'zh-Hans');
     expect(resolvedZh.auxiliaryScreenshot).toBe('/aux-zh.png');
     expect(resolvedZh.badges).toEqual(['中文标签']);
+  });
+
+  it('rejects multi-file imports on single-slot creative targets and keeps text cards pure_text', () => {
+    expect(validateImportFileCount('ios_product_page_header', 2)).toContain('only 1 capture');
+    expect(validateImportFileCount('ios_search_results', 1)).toBeNull();
+    expect(validateImportFileCount('iphone_6_9', 3)).toBeNull();
+
+    const textCard = createTextCard(config, 'iphone_6_9', 'text-1');
+    expect(textCard.layout).toBe('pure_text');
+    expect(textCard.targets).toBeUndefined();
+
+    const creativeTextCard = createTextCard(config, 'ios_product_page_header', 'text-2');
+    expect(creativeTextCard.layout).toBe('pure_text');
+    expect(creativeTextCard.targets).toEqual(['ios_product_page_header']);
   });
 });
 

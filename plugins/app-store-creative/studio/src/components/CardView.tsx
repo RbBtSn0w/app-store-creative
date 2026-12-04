@@ -303,7 +303,7 @@ export const CardView: React.FC<CardViewProps> = ({
         }}
       >
         {/* Keep decoration in the shared coordinate space to avoid repeated seams. */}
-        {isCreativeLayout && bg.type !== 'solid' && bg.type !== 'image' && activeScreenshot && (
+        {isCreativeLayout && layout !== 'pure_text' && bg.type !== 'solid' && bg.type !== 'image' && activeScreenshot && (
           <div data-creative-backdrop="ambient" className="absolute inset-0 overflow-hidden">
             <img
               src={activeScreenshot}

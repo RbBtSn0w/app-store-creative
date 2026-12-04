@@ -231,6 +231,25 @@ describe('landscape, iPhone Duo, and App Clip card layouts', () => {
     expect(markup).toContain('left:975.5px');
     expect(markup).toContain('width:900.5px');
   });
+
+  it('omits ambient screenshot backdrop when creative card layout is pure_text', () => {
+    const pureTextCreative = renderToStaticMarkup(
+      <CardView
+        card={{
+          id: 'pure-text-header',
+          headline: 'Text-only Header',
+          layout: 'pure_text',
+          screenshot: '/stale-capture.png',
+        }}
+        index={0}
+        target="ios_product_page_header"
+        theme={{ background: { type: 'gradient', colors: ['#09222B', '#2B6E4F'] } }}
+        isExport
+      />
+    );
+    expect(pureTextCreative).not.toContain('data-creative-backdrop="ambient"');
+    expect(pureTextCreative).not.toContain('/stale-capture.png');
+  });
 });
 
 

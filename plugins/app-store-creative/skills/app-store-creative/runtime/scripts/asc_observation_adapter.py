@@ -187,6 +187,25 @@ def _is_asset_library_response(response):
     )
 
 
+def _validate_cpp_localization(plan, response, scope):
+    target = plan.get('target', {})
+    if target.get('kind') != 'customProductPageVersion':
+        return
+    if isinstance(response, dict) and 'localizations' in response:
+        raise ValueError('CPP evidence localization differs from the approved target')
+    localization_fields = [
+        response[key]
+        for key in ('customProductPageLocalizationId', 'localizationId')
+        if isinstance(response, dict) and key in response
+    ]
+    if (
+        target.get('cpp_localization_id') != scope['localization_id']
+        or (localization_fields and localization_fields != [scope['localization_id']])
+        or (isinstance(response, dict) and 'versionLocalizationId' in response)
+    ):
+        raise ValueError('CPP evidence localization differs from the approved target')
+
+
 def preview_observations(plan, response, scope):
     """Prepare observations from an explicit ASC executor scope, without writes."""
     from record_primitives import canonical
@@ -213,6 +232,7 @@ def preview_observations(plan, response, scope):
     observed = datetime.fromisoformat(scope['observed_at'])
     if observed.tzinfo is None or observed > datetime.now(timezone.utc) + timedelta(minutes=5):
         raise ValueError('ASC observation time must be timezone-aware and not in the future')
+    _validate_cpp_localization(plan, response, scope)
     from asc_display_types import IOS_CREATIVE_ASSET_TARGETS
     is_creative = asset.get('surface') == 'creative_assets' or any(
         f'/{t}/' in f"/{asset.get('path', '')}" for t in IOS_CREATIVE_ASSET_TARGETS
@@ -224,6 +244,7 @@ def preview_observations(plan, response, scope):
             scope['remote_id'],
             expected_role='preview',
             expected_placements=asset.get('placement_types') if is_creative else ['APP_PREVIEW'],
+            expected_cpp_localization=plan['target'].get('kind') == 'customProductPageVersion',
         )
     else:
         facts = preview_facts(media_response(plan, response, scope), scope['localization_id'], scope['remote_id'])
@@ -406,6 +427,7 @@ def creative_asset_facts(
     *,
     expected_role='screenshot',
     expected_placements=None,
+    expected_cpp_localization=False,
 ):
     """Extract Asset Library placement & media facts for Header and Search Results."""
     if not isinstance(response, dict) or 'data' not in response:
@@ -446,6 +468,10 @@ def creative_asset_facts(
 
     matched_media = None
     matched_loc_id = None
+    seen_placement_ids = set()
+    matched_media_keys = set()
+    matched_placement_types = []
+    direct_placement_matches = 0
     matches = 0
     for resource in items:
         if not isinstance(resource, dict):
@@ -459,10 +485,24 @@ def creative_asset_facts(
             media_id = media_rel.get('id') if isinstance(media_rel, dict) else None
             if resource.get('id') != remote_id and media_id != remote_id:
                 continue
+            placement_id = resource.get('id')
+            if placement_id is not None:
+                if placement_id in seen_placement_ids:
+                    raise ValueError('Duplicate ASC remote creative placement identity')
+                seen_placement_ids.add(placement_id)
+            if placement_id == remote_id:
+                direct_placement_matches += 1
+            if expected_cpp_localization and any(
+                (rels.get(foreign) or {}).get('data')
+                for foreign in ('appStoreVersionLocalization', 'appStoreVersionExperimentTreatmentLocalization')
+            ):
+                raise ValueError('Foreign CPP media placement parent')
             attrs = resource.get('attributes') or {}
             ptype = attrs.get('placementType')
             if expected_placements and ptype and ptype not in expected_placements:
                 raise ValueError(f'ASC placement type {ptype} differs from expected {expected_placements}')
+            matched_placement_types.append(ptype)
+            row_loc_id = None
             for rel_name in (
                 'appStoreVersionLocalization',
                 'appCustomProductPageLocalization',
@@ -471,21 +511,38 @@ def creative_asset_facts(
             ):
                 loc_data = (rels.get(rel_name) or {}).get('data')
                 if isinstance(loc_data, dict) and isinstance(loc_data.get('id'), str):
-                    matched_loc_id = loc_data['id']
+                    row_loc_id = loc_data['id']
                     break
+            if row_loc_id is not None:
+                if matched_loc_id is not None and row_loc_id != matched_loc_id:
+                    raise ValueError('ASC response localization differs from the requested scope')
+                matched_loc_id = row_loc_id
             matches += 1
             if media_id and (expected_media_type, media_id) in included_by_key:
-                matched_media = included_by_key[(expected_media_type, media_id)]
+                candidate_media = included_by_key[(expected_media_type, media_id)]
+                matched_media_keys.add((expected_media_type, media_id))
             else:
-                matched_media = resource
+                candidate_media = resource
+                matched_media_keys.add((rtype, media_id or placement_id))
+            matched_media = candidate_media
         elif rtype == expected_media_type:
             if resource.get('id') != remote_id:
                 continue
             matches += 1
             matched_media = resource
+            matched_media_keys.add((rtype, remote_id))
 
     if matches > 1:
-        raise ValueError('Duplicate ASC remote creative placement identity')
+        shared_universal_media = (
+            direct_placement_matches == 0
+            and expected_placements is not None
+            and len(set(expected_placements)) > 1
+            and len(matched_media_keys) == 1
+            and None not in matched_placement_types
+            and len(matched_placement_types) == len(set(matched_placement_types))
+        )
+        if not shared_universal_media:
+            raise ValueError('Duplicate ASC remote creative placement identity')
     if matches == 0:
         if not loc_fields:
             raise ValueError('ASC creative placement response must identify its localization')
@@ -512,6 +569,8 @@ def creative_asset_facts(
             video_state = _delivery_state(attributes, 'videoDeliveryState')
             if 'FAILED' in (asset_state, video_state):
                 proc_state = 'FAILED'
+            elif asset_state not in (None, 'COMPLETE'):
+                proc_state = asset_state
             elif video_state is not None:
                 proc_state = video_state
             elif asset_state is not None:
@@ -592,6 +651,7 @@ def screenshot_observations(plan, response, scope):
     observed = datetime.fromisoformat(scope['observed_at'])
     if observed.tzinfo is None or observed > datetime.now(timezone.utc) + timedelta(minutes=5):
         raise ValueError('ASC observation time must be timezone-aware and not in the future')
+    _validate_cpp_localization(plan, response, scope)
     from asc_display_types import IOS_CREATIVE_ASSET_TARGETS
     is_app_clip = asset.get('surface') == 'app_clip_header' or '/app_clip_header/' in f"/{asset.get('path', '')}"
     is_creative = asset.get('surface') == 'creative_assets' or any(
@@ -606,6 +666,7 @@ def screenshot_observations(plan, response, scope):
             scope['remote_id'],
             expected_role='screenshot',
             expected_placements=asset.get('placement_types') if is_creative else ['APP_SCREENSHOT'],
+            expected_cpp_localization=plan['target'].get('kind') == 'customProductPageVersion',
         )
     else:
         facts = screenshot_facts(media_response(plan, response, scope), scope['localization_id'], scope['remote_id'])

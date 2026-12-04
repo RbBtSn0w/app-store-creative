@@ -212,6 +212,15 @@ def asc_upload_spec(
         item_type = "appAssetLibraryVideos" if role == "preview" else "appAssetLibraryImages"
         media_subcmd = "videos" if role == "preview" else "images"
         media_flag = "--video-id" if role == "preview" else "--image-id"
+        swap_steps = [
+            (
+                f"asc localizations placements swap --localization-id <LOC_ID> {media_flag} <ASSET_ID> "
+                f"--placement-type {ptype} --placement-id "
+                + ("<OLD_PLACEMENT_ID>" if len(placements) == 1 else f"<OLD_{ptype}_PLACEMENT_ID>")
+                + " --confirm"
+            )
+            for ptype in placements
+        ]
         return {
             "surface": "creative_assets",
             "upload_method": "asset-library-manifest",
@@ -226,9 +235,8 @@ def asc_upload_spec(
             ),
             "standalone_swap_hint": (
                 f"asc asset-library {media_subcmd} upload --library-id <LIBRARY_ID> --file <FILE> && "
-                f"asc localizations placements swap --localization-id <LOC_ID> {media_flag} <ASSET_ID> "
-                f"--placement-type {placements[0]} --placement-id <OLD_PLACEMENT_ID> --confirm && "
-                f"asc review items-add --submission <SUBMISSION_ID> --item-type {item_type} --item-id <ASSET_ID>"
+                + " && ".join(swap_steps)
+                + f" && asc review items-add --submission <SUBMISSION_ID> --item-type {item_type} --item-id <ASSET_ID>"
             ),
         }
     display_type = APPLE_SCREENSHOT_TYPES.get(target)
