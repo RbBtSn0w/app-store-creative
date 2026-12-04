@@ -550,6 +550,7 @@ def creative_asset_facts(
             and len(set(expected_placements)) > 1
             and len(matched_media_keys) == 1
             and None not in matched_placement_types
+            and len(matched_placement_types) == matches
             and len(matched_placement_types) == len(set(matched_placement_types))
         )
         if not shared_universal_media:
@@ -562,6 +563,14 @@ def creative_asset_facts(
         raise ValueError('ASC response localization differs from the requested scope')
     if not loc_fields and matched_loc_id is None:
         raise ValueError('ASC creative placement response must identify its localization')
+    if (
+        isinstance(data, list)
+        and expected_placements is not None
+        and len(set(expected_placements)) > 1
+        and len(matched_placement_types) == matches
+        and not set(expected_placements).issubset(set(matched_placement_types))
+    ):
+        return {'upload': {'found': False}}
 
     attributes = matched_media.get('attributes') if isinstance(matched_media, dict) else None
     if not isinstance(attributes, dict):

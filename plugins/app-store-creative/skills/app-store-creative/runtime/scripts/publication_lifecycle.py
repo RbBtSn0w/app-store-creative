@@ -111,7 +111,8 @@ def _creative_asset_slots(asset, config):
             if len(parts) == 4 and parts[0] == 'media' and parts[2] == 'preview':
                 return [(parts[1], creative_target)]
             if len(parts) == 3 and parts[0] == 'media' and parts[1] == 'preview':
-                locales = list(config.get('project', {}).get('locales') or ['en-US'])
+                preview_locales = (config.get('previewVideo') or {}).get('locales')
+                locales = list(preview_locales or config.get('project', {}).get('locales') or ['en-US'])
                 return [(loc, creative_target) for loc in locales]
     return []
 
@@ -146,6 +147,8 @@ def publication_assets(manifest, config, package=None, prefix='', target=None):
                     raise ValueError('CPP preview needs an unambiguous sealed locale and device')
             used.add(asset['artifact_id'])
             selected.append(asset)
+        if device in IOS_CREATIVE_ASSET_TARGETS and len(selected) > 1:
+            raise ValueError('CPP creative target accepts at most 1 asset per slot')
     else:
         preview_creative_slots = {
             slot
@@ -606,7 +609,7 @@ class PublicationOperations:
 
     def _generate_local_delivery(self, publication_id, delivery_id, target, manifest, package):
         import shutil
-        from record_primitives import now, digest
+        from record_primitives import now, digest, canonical
         local_dir = self.paths.publications / publication_id / 'local_delivery'
         manifest_file = local_dir / 'manifest.json'
         receipt_file = local_dir / 'receipt.json'
@@ -616,15 +619,17 @@ class PublicationOperations:
                           if f.get('path') not in ('manifest.json', 'receipt.json')]
 
         if manifest_file.exists() and receipt_file.exists():
-            if digest(manifest_file) != expected_manifest_sha:
+            if manifest_file.is_symlink() or digest(manifest_file) != expected_manifest_sha:
                 raise ValueError('Existing local delivery manifest differs from sealed delivery')
+            if receipt_file.is_symlink():
+                raise ValueError('Existing local delivery receipt is invalid')
             receipt_data = json.loads(receipt_file.read_text())
             if receipt_data.get('status') != 'PASS' or receipt_data.get('delivery_id') != delivery_id:
                 raise ValueError('Existing local delivery receipt is invalid')
             for item in declared_files:
                 rel_path = item['path']
                 dst = local_dir / rel_path
-                if not dst.is_file() or digest(dst) != item['sha256']:
+                if dst.is_symlink() or not dst.is_file() or digest(dst) != item['sha256']:
                     raise ValueError(f'Existing local delivery file missing or corrupted: {rel_path}')
             return local_dir
 
@@ -642,7 +647,7 @@ class PublicationOperations:
                 else:
                     raise ValueError(f'Sealed package missing declared file: {rel_path}')
 
-            manifest_file.write_text(json.dumps(manifest, indent=2))
+            manifest_file.write_bytes(canonical(manifest))
             receipt = {
                 'schema_version': 1,
                 'publication_id': publication_id,
@@ -1007,9 +1012,7 @@ class PublicationOperations:
                     pkg = self.delivery_path(delivery)
                     mf = json.loads((pkg / 'manifest.json').read_text())
                     scoped_mf = {**mf, 'assets': [a for a in mf.get('assets', []) if a.get('artifact_id') in approved_ids]}
-                    local_dir = self.paths.publications / publication_id / 'local_delivery'
-                    if not (local_dir / 'manifest.json').exists():
-                        self._generate_local_delivery(publication_id, plan['delivery_id'], plan['target'], mf, pkg)
+                    local_dir = self._generate_local_delivery(publication_id, plan['delivery_id'], plan['target'], mf, pkg)
                     result['local_delivery_path'] = str(local_dir)
                     creative_mf = compile_creative_asset_manifest(
                         scoped_mf, json.loads((pkg / 'recipe/config.json').read_text()), prefix='local_delivery/'

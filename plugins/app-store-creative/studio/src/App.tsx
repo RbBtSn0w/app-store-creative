@@ -3,7 +3,7 @@ import { CaptureCopy } from './CaptureCopy';
 import { OpeningStory } from './OpeningStory';
 import { CardView } from './components/CardView';
 import { CreativeConfig, type CreativeCropPreview, TargetDevice, TARGET_DIMENSIONS, isCreativeAssetTarget, publishingPlatformForTarget, targetPlatform, CardConfig, CardOffset } from './types';
-import { cardsForTarget, createTextCard, creativeTargetConflict, defaultCardLayout, localizedFields, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
+import { cardsForTarget, createTextCard, creativeImportVariantChange, creativeTargetConflict, defaultCardLayout, localizedFields, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
 import { releaseState } from './releaseState';
 import { ExportView } from './ExportView';
 import { STYLE_PRESETS } from './stylePresets';
@@ -265,6 +265,7 @@ export const App: React.FC = () => {
     const visibleAtStart = cardsForTarget(state.current, assignmentTarget);
     const assignmentId = visibleAtStart.find(card => card.id === selected)?.id || visibleAtStart[0]?.id || '';
     let createdSlotId = '';
+    let switchedTextLayout = false;
     try {
       for (const [index, file] of fileList.entries()) {
         const { body } = await request('/api/assets', { name: file.name, data: await fileData(file) });
@@ -280,9 +281,17 @@ export const App: React.FC = () => {
             ...(useScopedTarget ? { targets: [assignmentTarget] } : {}) };
           edit(current => ({ ...current, cards: [...current.cards, newCard] })); setSelected(id);
         }
-        edit(current => updateVariant(current, id, assignmentTarget, assignmentLocale, { screenshot: body.path }));
+        edit(current => {
+          const change = creativeImportVariantChange(current, id, assignmentTarget, assignmentLocale, body.path);
+          if (change.layout) switchedTextLayout = true;
+          return updateVariant(current, id, assignmentTarget, assignmentLocale, change);
+        });
       }
-      setNotice('Captures imported. Review assignments and copy before exporting.');
+      setNotice(
+        switchedTextLayout
+          ? 'Capture imported and switched placement layout from text-only so the capture renders.'
+          : 'Captures imported. Review assignments and copy before exporting.',
+      );
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
   };

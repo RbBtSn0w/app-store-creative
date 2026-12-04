@@ -1140,6 +1140,160 @@ class TestHeaderSearchVideoAndManifest(unittest.TestCase):
             for mode in ("iphone_portrait", "iphone_landscape", "ipad"):
                 self.assertIn(f'data-crop-mode="{mode}"', html_text)
 
+    def test_universal_incomplete_placements_and_duplicate_direct_media_rows(self):
+        # Missing one placement from universal placement list must report found=False, not COMPLETE
+        incomplete = asc_observation_adapter.creative_asset_facts(
+            {
+                "data": [
+                    {
+                        "type": "appAssetLibraryPlacements",
+                        "id": "pl_univ_hdr",
+                        "attributes": {"placementType": "PRODUCT_PAGE_HEADER_ASSET", "state": "ACTIVE"},
+                        "relationships": {"image": {"data": {"type": "appAssetLibraryImages", "id": "img_univ"}}},
+                    }
+                ],
+                "included": [
+                    {
+                        "type": "appAssetLibraryImages",
+                        "id": "img_univ",
+                        "attributes": {"assetDeliveryState": {"state": "COMPLETE"}, "imageAsset": {"width": 5244, "height": 2950}},
+                    }
+                ],
+                "links": {"self": "https://api.appstoreconnect.apple.com/v1/appStoreVersionLocalizations/loc-1/placements"},
+            },
+            "loc-1",
+            "img_univ",
+            expected_role="screenshot",
+            expected_placements=("PRODUCT_PAGE_HEADER_ASSET", "APP_STORE_SEARCH_RESULTS_ASSET"),
+        )
+        self.assertEqual(incomplete, {"upload": {"found": False}})
+
+        # Duplicate direct-media rows with the same ID must still raise duplicate identity
+        with self.assertRaisesRegex(ValueError, "Duplicate ASC remote creative placement identity"):
+            asc_observation_adapter.creative_asset_facts(
+                {
+                    "data": [
+                        {
+                            "type": "appAssetLibraryImages",
+                            "id": "img_univ",
+                            "attributes": {"assetDeliveryState": {"state": "PROCESSING"}},
+                        },
+                        {
+                            "type": "appAssetLibraryImages",
+                            "id": "img_univ",
+                            "attributes": {"assetDeliveryState": {"state": "COMPLETE"}, "imageAsset": {"width": 5244, "height": 2950}},
+                        },
+                    ],
+                    "versionLocalizationId": "loc-1",
+                },
+                "loc-1",
+                "img_univ",
+                expected_role="screenshot",
+                expected_placements=("PRODUCT_PAGE_HEADER_ASSET", "APP_STORE_SEARCH_RESULTS_ASSET"),
+            )
+
+    def test_global_creative_preview_respects_preview_video_locales_and_cpp_rejects_dual_slot(self):
+        cfg = _base_config()
+        cfg["project"]["locales"] = ["en-US", "fr-FR"]
+        cfg["targets"] = ["ios_product_page_header"]
+        cfg["previewVideo"] = {"enabled": True, "locales": ["en-US"], "source": "captures/app.mov"}
+        manifest = {
+            "assets": [
+                {"artifact_id": "scr_en", "path": "media/en-US/ios_product_page_header/00-h.png", "role": "screenshot", "sha256": "1" * 64},
+                {"artifact_id": "scr_fr", "path": "media/fr-FR/ios_product_page_header/00-h.png", "role": "screenshot", "sha256": "2" * 64},
+                {"artifact_id": "vid_global", "path": "media/preview/app_preview.mp4", "role": "preview", "sha256": "3" * 64},
+            ]
+        }
+        planned = publication_lifecycle.publication_assets(manifest, cfg)
+        self.assertEqual([a["artifact_id"] for a in planned], ["scr_fr", "vid_global"])
+
+        compiled = publication_lifecycle.compile_creative_asset_manifest(manifest, cfg)
+        self.assertEqual(
+            [(e["locale"], e["file"]) for e in compiled["entries"]],
+            [
+                ("en-US", "media/preview/app_preview.mp4"),
+                ("fr-FR", "media/fr-FR/ios_product_page_header/00-h.png"),
+            ],
+        )
+
+        cpp_manifest = {
+            "assets": [
+                {"artifact_id": "scr_en", "path": "media/en-US/ios_product_page_header/00-h.png", "role": "screenshot", "sha256": "1" * 64},
+                {"artifact_id": "vid_en", "path": "media/en-US/ios_product_page_header/preview/app_preview.mp4", "role": "preview", "sha256": "4" * 64},
+            ]
+        }
+        cpp_target = {
+            "kind": "customProductPageVersion",
+            "locale": "en-US",
+            "target": "ios_product_page_header",
+            "ordered_assets": [
+                {"artifactId": "scr_en", "role": "screenshot", "sha256": "1" * 64},
+                {"artifactId": "vid_en", "role": "preview", "sha256": "4" * 64},
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "at most 1 asset per slot"):
+            publication_lifecycle.publication_assets(cpp_manifest, cfg, target=cpp_target)
+
+    def test_local_delivery_reuse_verifies_media_hashes_on_export(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir).resolve()
+            cfg = _base_config()
+            cfg["targets"] = ["ios_product_page_header"]
+            cfg["cards"] = [
+                {"id": "00-header", "headline": "Hero", "targets": ["ios_product_page_header"]},
+            ]
+            cfg["artifactPolicy"] = {"schema_version": 1, "mediaBudgetBytes": 524288000}
+            cfg["archivePolicy"] = {"schema_version": 1, "mediaMode": "local"}
+            (repo / "creative.config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            store = artifact_lifecycle.Lifecycle(repo, cfg)
+            run = store.start_run({"platform": "IOS", "version": "1.0.0"})
+            attempt = store.start_attempt(run["id"], "render", "test")
+            work = store.work_path(attempt["id"])
+            cap_file = work / "inputs" / "captures" / "source.png"
+            cap_file.parent.mkdir(parents=True, exist_ok=True)
+            cap_file.write_bytes(_make_rgb_png(1280, 720))
+            cap_in = store.register(attempt["id"], cap_file, "capture", logical_path="captures/source.png")
+            out_file = work / "en-US" / "ios_product_page_header" / "00-header.png"
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_bytes(_make_rgb_png(3840, 1646))
+            art = store.register(
+                attempt["id"],
+                out_file,
+                "screenshot",
+                inputs=[cap_in["id"]],
+                logical_path="en-US/ios_product_page_header/00-header.png",
+            )
+            store.finish_attempt(attempt["id"], "succeeded")
+
+            cand = store.select(run["id"], [art["id"]])
+            val = store.validate_candidate(cand["id"])
+            self.assertEqual(val["status"], "PASS", val["errors"])
+            d_app = store.approve_design(cand["id"], val["id"], "owner", "msg:design")
+            delivery = store.seal(cand["id"], val["id"], d_app["id"])
+
+            target = {
+                "app_id": "6824233035",
+                "bundle_id": cfg["project"]["bundleId"],
+                "platform": "IOS",
+                "version_id": "v1",
+                "version": "1.0.0",
+                "target": "ios_product_page_header",
+            }
+            plan = store.plan_publication(delivery["id"], remote_target=target, local_delivery=True)
+            store.approve_upload(plan["id"], "owner", "human:upload")
+
+            # Clean export reuse must succeed twice (canonical local manifest matches expected sha256)
+            first_export = store.export_publication(plan["id"], write=True)
+            second_export = store.export_publication(plan["id"], write=True)
+            self.assertEqual(first_export["local_delivery_path"], second_export["local_delivery_path"])
+
+            # Tampering with copied creative file in local_delivery must fail hash verification on export
+            copied_png = Path(first_export["local_delivery_path"]) / "media" / "en-US" / "ios_product_page_header" / "00-header.png"
+            copied_png.write_bytes(b"corrupted-png-bytes")
+            with self.assertRaisesRegex(ValueError, "Existing local delivery file missing or corrupted"):
+                store.export_publication(plan["id"], write=True)
+
 
 if __name__ == "__main__":
     unittest.main()

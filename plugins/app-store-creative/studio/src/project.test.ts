@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardsForTarget, createTextCard, creativeTargetConflict, defaultCardLayout, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
+import { cardsForTarget, createTextCard, creativeImportVariantChange, creativeTargetConflict, defaultCardLayout, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
 import { publishingPlatformForTarget, targetPlatform, type CreativeConfig } from './types';
 
 const config: CreativeConfig = {
@@ -246,6 +246,37 @@ describe('reviewed target and locale assignments', () => {
     const creativeTextCard = createTextCard(config, 'ios_product_page_header', 'text-2');
     expect(creativeTextCard.layout).toBe('pure_text');
     expect(creativeTextCard.targets).toEqual(['ios_product_page_header']);
+  });
+
+  it('switches pure_text creative placement slots to a capture-visible layout on import while leaving standard cards untouched', () => {
+    const withTextHeader: CreativeConfig = {
+      ...config,
+      targets: ['iphone_6_9', 'ios_product_page_header', 'ios_search_results'],
+      cards: [
+        ...config.cards,
+        { id: 'hdr-text', headline: 'Header text', layout: 'pure_text', targets: ['ios_product_page_header'] },
+        { id: 'srch-keep', headline: 'Search visual', layout: 'search_showcase', targets: ['ios_search_results'] },
+        { id: 'phone-text', headline: 'Phone text', layout: 'pure_text' },
+      ],
+    };
+
+    const hdrChange = creativeImportVariantChange(withTextHeader, 'hdr-text', 'ios_product_page_header', 'en-US', '/hdr.png');
+    expect(hdrChange).toEqual({ screenshot: '/hdr.png', layout: 'header_billboard' });
+    const hdrUpdated = updateVariant(withTextHeader, 'hdr-text', 'ios_product_page_header', 'en-US', hdrChange);
+    expect(resolveCard(hdrUpdated, hdrUpdated.cards.find(c => c.id === 'hdr-text')!, 'ios_product_page_header', 'en-US')).toMatchObject({
+      screenshot: '/hdr.png',
+      layout: 'header_billboard',
+    });
+
+    // Non-pure_text creative slots keep their layout
+    expect(creativeImportVariantChange(withTextHeader, 'srch-keep', 'ios_search_results', 'en-US', '/srch.png')).toEqual({
+      screenshot: '/srch.png',
+    });
+
+    // Non-creative targets stay pure_text
+    expect(creativeImportVariantChange(withTextHeader, 'phone-text', 'iphone_6_9', 'en-US', '/phone-new.png')).toEqual({
+      screenshot: '/phone-new.png',
+    });
   });
 });
 

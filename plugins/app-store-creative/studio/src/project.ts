@@ -150,3 +150,20 @@ export function createTextCard(
     ...(useScoped ? { targets: [target] } : {}),
   };
 }
+
+export function creativeImportVariantChange(
+  config: CreativeConfig,
+  id: string,
+  target: TargetDevice,
+  locale: string,
+  screenshot: string,
+): VariantMutation {
+  const card = config.cards.find(entry => entry.id === id);
+  const activeLayout = card ? resolveCard(config, card, target, locale).layout : undefined;
+  return {
+    screenshot,
+    ...(isCreativeAssetTarget(target) && activeLayout === 'pure_text'
+      ? { layout: defaultCardLayout(target) }
+      : {}),
+  };
+}
