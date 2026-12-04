@@ -228,6 +228,13 @@ def verify_archive(package, expected_sha256=None):
     import studio_contract
     recipe_config = json.loads((package / 'recipe/config.json').read_text())
     _verify_portable_recipe(recipe_config)
+    if 'creative-assets.manifest.json' in names:
+        from publication_lifecycle import compile_creative_asset_manifest
+        from record_primitives import canonical
+        expected_cm = compile_creative_asset_manifest(manifest, recipe_config, prefix='')
+        if (expected_cm is None
+                or (package / 'creative-assets.manifest.json').read_bytes() != canonical(expected_cm)):
+            raise ValueError('Archive creative asset manifest differs from sealed media')
     reviewed_name = 'evidence/reviewed-config.json'
     if reviewed_name not in names:
         raise ValueError('Archive approved configuration evidence is missing')
@@ -840,6 +847,10 @@ class DeliveryOperations:
                         implementation=self._read('attempts', data['attempt_id'], 'started')['implementation'])
                 (evidence / 'provenance.json').write_bytes(canonical({'schema_version': 1,
                     'roots': candidate['artifacts'], 'nodes': provenance}))
+                from publication_lifecycle import compile_creative_asset_manifest
+                creative_manifest = compile_creative_asset_manifest({'assets': artifacts}, config, prefix='')
+                if creative_manifest is not None:
+                    (staged / 'creative-assets.manifest.json').write_bytes(canonical(creative_manifest))
                 files = [{'path': path.relative_to(staged).as_posix(), 'sha256': digest(path), 'size_bytes': path.stat().st_size}
                          for path in sorted(staged.rglob('*')) if path.is_file()]
                 manifest = {'schema_version': 1, 'revision_id': revision, 'project_id': project,

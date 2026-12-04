@@ -974,21 +974,12 @@ class PublicationOperations:
                         mf = json.loads((pkg / 'manifest.json').read_text())
                         self._generate_local_delivery(publication_id, plan['delivery_id'], plan['target'], mf, pkg)
                     result['local_delivery_path'] = str(local_dir)
-                if media_mode != 'external':
-                    delivery = self._read('deliveries', plan['delivery_id'])
-                    pkg = self.delivery_path(delivery)
-                    mf = json.loads((pkg / 'manifest.json').read_text())
-                    cfg = json.loads((pkg / 'recipe/config.json').read_text())
-                    cm_path = self.paths.publications / publication_id / 'creative-assets.manifest.json'
-                    if media_mode == 'local':
-                        prefix = 'local_delivery/'
-                    else:
-                        archive_root = self._archive_repository(plan.get('archive_repository'))
-                        archive_dir = (archive_root / plan['archive_path']).resolve()
-                        rel_dir = Path(os.path.relpath(archive_dir, cm_path.parent.resolve())).as_posix()
-                        prefix = '' if rel_dir == '.' else rel_dir.rstrip('/') + '/'
-                    creative_mf = compile_creative_asset_manifest(mf, cfg, prefix=prefix)
+                if media_mode == 'local':
+                    creative_mf = compile_creative_asset_manifest(
+                        mf, json.loads((pkg / 'recipe/config.json').read_text()), prefix='local_delivery/'
+                    )
                     if creative_mf is not None:
+                        cm_path = self.paths.publications / publication_id / 'creative-assets.manifest.json'
                         if cm_path.resolve() != cm_path:
                             raise ValueError('Creative manifest path is symlinked')
                         if cm_path.exists():
@@ -997,4 +988,61 @@ class PublicationOperations:
                         else:
                             self._write_path(cm_path, creative_mf)
                         result['creative_manifest_path'] = str(cm_path)
+                elif media_mode != 'external':
+                    delivery = self._read('deliveries', plan['delivery_id'])
+                    pkg = self.delivery_path(delivery)
+                    mf = json.loads((pkg / 'manifest.json').read_text())
+                    cfg = json.loads((pkg / 'recipe/config.json').read_text())
+                    creative_mf = compile_creative_asset_manifest(mf, cfg, prefix='')
+                    if creative_mf is not None:
+                        embedded_cm = pkg / 'creative-assets.manifest.json'
+                        if embedded_cm.is_file():
+                            if embedded_cm.is_symlink() or embedded_cm.resolve() != embedded_cm:
+                                raise ValueError('Sealed creative manifest path is symlinked')
+                            if embedded_cm.read_bytes() != canonical(creative_mf):
+                                raise ValueError('Sealed creative manifest differs from publication plan')
+                            result['creative_manifest_path'] = str(embedded_cm)
+                        else:
+                            # Legacy sealed deliveries lack an embedded manifest; stage downward inside external workspace
+                            # because `asc asset-library manifest` rejects `..` traversal above the manifest directory.
+                            from safe_staging import clone_or_copy
+                            ws_root = self.paths.workspace.resolve()
+                            stage_dir = ws_root / 'publications' / publication_id / 'creative-assets'
+                            cur = stage_dir
+                            while cur != ws_root and cur != cur.parent:
+                                if cur.is_symlink():
+                                    raise ValueError('Creative asset stage path is symlinked')
+                                cur = cur.parent
+                            stage_dir.mkdir(parents=True, exist_ok=True)
+                            seen_files = set()
+                            for entry in creative_mf['entries']:
+                                rel_file = entry['file']
+                                if rel_file in seen_files:
+                                    continue
+                                seen_files.add(rel_file)
+                                rel_path = Path(rel_file)
+                                if rel_path.is_absolute() or '..' in rel_path.parts:
+                                    raise ValueError('Creative asset path escapes manifest root')
+                                src = pkg / rel_path
+                                dst = stage_dir / rel_path
+                                cur_dst = dst
+                                while cur_dst != stage_dir and cur_dst != cur_dst.parent:
+                                    if cur_dst.is_symlink():
+                                        raise ValueError('Creative asset stage path is symlinked')
+                                    cur_dst = cur_dst.parent
+                                dst.parent.mkdir(parents=True, exist_ok=True)
+                                if dst.exists():
+                                    if dst.read_bytes() != src.read_bytes():
+                                        raise ValueError('Existing staged creative asset differs from sealed delivery')
+                                else:
+                                    clone_or_copy(src, dst)
+                            cm_path = stage_dir / 'creative-assets.manifest.json'
+                            if cm_path.is_symlink() or cm_path.resolve() != cm_path:
+                                raise ValueError('Creative manifest path is symlinked')
+                            if cm_path.exists():
+                                if cm_path.read_bytes() != canonical(creative_mf):
+                                    raise ValueError('Existing immutable creative manifest differs from publication plan')
+                            else:
+                                self._write_path(cm_path, creative_mf)
+                            result['creative_manifest_path'] = str(cm_path)
             return result

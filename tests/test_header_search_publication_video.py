@@ -482,6 +482,8 @@ class TestHeaderSearchVideoAndManifest(unittest.TestCase):
             exported = store.export_publication(plan["id"], write=True)
 
             cm_path = Path(exported["creative_manifest_path"])
+            self.assertEqual(cm_path, Path(delivery["local_path"]) / "creative-assets.manifest.json")
+            self.assertFalse((Path(exported["handoff_path"]).parent / "creative-assets.manifest.json").exists())
             self.assertTrue(cm_path.is_file())
             manifest = json.loads(cm_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["schemaVersion"], 1)
@@ -490,11 +492,96 @@ class TestHeaderSearchVideoAndManifest(unittest.TestCase):
                 {"PRODUCT_PAGE_HEADER_ASSET", "APP_STORE_SEARCH_RESULTS_ASSET"},
             )
             for entry in manifest["entries"]:
-                self.assertFalse(Path(entry["file"]).is_absolute(), entry["file"])
-                resolved = (cm_path.parent / entry["file"]).resolve()
+                entry_path = Path(entry["file"])
+                self.assertFalse(entry_path.is_absolute(), entry["file"])
+                self.assertNotIn("..", entry_path.parts, entry["file"])
+                resolved = (cm_path.parent / entry_path).resolve()
+                self.assertTrue(resolved.is_relative_to(cm_path.parent.resolve()), entry["file"])
                 self.assertTrue(resolved.is_file(), f"Missing manifest target: {resolved}")
-                expected_name = Path(entry["file"]).name
+                expected_name = entry_path.name
                 sealed_match = next(Path(delivery["local_path"]).rglob(expected_name))
+                self.assertEqual(resolved.read_bytes(), sealed_match.read_bytes())
+
+            # Second write must remain idempotent
+            exported_again = store.export_publication(plan["id"], write=True)
+            self.assertEqual(exported_again["creative_manifest_path"], str(cm_path))
+
+    def test_legacy_delivery_export_stages_downward_creative_manifest_in_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir).resolve()
+            cfg = _base_config()
+            cfg["artifactPolicy"] = {"schema_version": 1, "mediaBudgetBytes": 524288000}
+            cfg["archivePolicy"] = {"schema_version": 1, "mediaMode": "git"}
+            (repo / "creative.config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "add", "creative.config.json"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "chore: initial config"], check=True, capture_output=True)
+
+            store = artifact_lifecycle.Lifecycle(repo, cfg)
+            run = store.start_run({"platform": "IOS", "version": "1.0.0"})
+            attempt = store.start_attempt(run["id"], "render", "test")
+            work = store.work_path(attempt["id"])
+            cap_file = work / "inputs" / "captures" / "source.png"
+            cap_file.parent.mkdir(parents=True, exist_ok=True)
+            cap_file.write_bytes(_make_rgb_png(1280, 720))
+            cap_in = store.register(attempt["id"], cap_file, "capture", logical_path="captures/source.png")
+            artifacts = []
+            for logical_path, w, h in (
+                ("en-US/iphone_6_9/01-hero.png", 1320, 2868),
+                ("en-US/iphone_6_9/02-sync.png", 1320, 2868),
+                ("en-US/ios_product_page_header/00-header.png", 3840, 1646),
+                ("en-US/ios_search_results/00-search.png", 3840, 2560),
+            ):
+                out_file = work / logical_path
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(_make_rgb_png(w, h))
+                artifacts.append(
+                    store.register(attempt["id"], out_file, "screenshot", inputs=[cap_in["id"]], logical_path=logical_path)
+                )
+            store.finish_attempt(attempt["id"], "succeeded")
+
+            cand = store.select(run["id"], [a["id"] for a in artifacts])
+            val = store.validate_candidate(cand["id"])
+            self.assertEqual(val["status"], "PASS", val["errors"])
+            d_app = store.approve_design(cand["id"], val["id"], "owner", "msg:design")
+
+            orig_compile = publication_lifecycle.compile_creative_asset_manifest
+            try:
+                publication_lifecycle.compile_creative_asset_manifest = lambda *args, **kwargs: None
+                delivery = store.seal(cand["id"], val["id"], d_app["id"])
+            finally:
+                publication_lifecycle.compile_creative_asset_manifest = orig_compile
+
+            self.assertFalse((Path(delivery["local_path"]) / "creative-assets.manifest.json").exists())
+
+            subprocess.run(["git", "-C", str(repo), "add", "creative-releases"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "chore: commit legacy delivery"], check=True, capture_output=True)
+            commit = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            target = {"app_id": "6824233035", "bundle_id": cfg["project"]["bundleId"], "version_id": "ios-v1", "platform": "IOS"}
+            plan = store.plan_publication(delivery["id"], commit, target)
+            exported = store.export_publication(plan["id"], write=True)
+
+            cm_path = Path(exported["creative_manifest_path"])
+            self.assertTrue(cm_path.is_file())
+            self.assertTrue(cm_path.is_relative_to(store.paths.workspace.resolve()))
+            self.assertEqual(cm_path.name, "creative-assets.manifest.json")
+            manifest = json.loads(cm_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(manifest["entries"]), 2)
+            for entry in manifest["entries"]:
+                entry_path = Path(entry["file"])
+                self.assertFalse(entry_path.is_absolute(), entry["file"])
+                self.assertNotIn("..", entry_path.parts, entry["file"])
+                resolved = cm_path.parent / entry_path
+                self.assertTrue(resolved.is_file())
+                self.assertFalse(resolved.is_symlink())
+                self.assertTrue(resolved.resolve().is_relative_to(cm_path.parent.resolve()))
+                sealed_match = next(Path(delivery["local_path"]).rglob(entry_path.name))
                 self.assertEqual(resolved.read_bytes(), sealed_match.read_bytes())
 
             # Second write must remain idempotent
