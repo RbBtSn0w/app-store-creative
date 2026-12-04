@@ -170,12 +170,12 @@ def media_response(plan, response, scope):
     return {**response, 'versionLocalizationId': scope['localization_id'], 'sets': bound}
 
 
-def _is_asset_library_response(response):
+def _is_asset_library_response(response, asset=None):
     if not isinstance(response, dict) or 'data' not in response or 'sets' in response:
         return False
     data = response['data']
     items = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
-    return any(
+    if any(
         isinstance(item, dict)
         and item.get('type') in (
             'appAssetLibraryPlacements',
@@ -184,7 +184,18 @@ def _is_asset_library_response(response):
             'appAssetLibraryVideos',
         )
         for item in items
-    )
+    ):
+        return True
+    if isinstance(data, list) and not data:
+        links = response.get('links')
+        has_placement_link = (
+            isinstance(links, dict)
+            and isinstance(links.get('self'), str)
+            and bool(_PLACEMENT_SELF_LINK_RE.search(links['self']))
+        )
+        if has_placement_link or (isinstance(asset, dict) and asset.get('surface') == 'asset_library'):
+            return True
+    return False
 
 
 def _validate_cpp_localization(plan, response, scope):
@@ -237,7 +248,7 @@ def preview_observations(plan, response, scope):
     is_creative = asset.get('surface') == 'creative_assets' or any(
         f'/{t}/' in f"/{asset.get('path', '')}" for t in IOS_CREATIVE_ASSET_TARGETS
     )
-    if is_creative or _is_asset_library_response(response):
+    if is_creative or _is_asset_library_response(response, asset):
         facts = creative_asset_facts(
             response,
             scope['localization_id'],
@@ -659,7 +670,7 @@ def screenshot_observations(plan, response, scope):
     )
     if is_app_clip:
         facts = app_clip_header_facts(response, scope['localization_id'], scope['remote_id'])
-    elif is_creative or _is_asset_library_response(response):
+    elif is_creative or _is_asset_library_response(response, asset):
         facts = creative_asset_facts(
             response,
             scope['localization_id'],

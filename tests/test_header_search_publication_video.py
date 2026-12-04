@@ -742,6 +742,48 @@ class TestHeaderSearchVideoAndManifest(unittest.TestCase):
             {"poster_frame_time_code": "00:00:08:00", "poster_width": 1920, "poster_height": 886},
         )
 
+        # Empty Asset Library placement responses must produce negative upload observations
+        empty_resp = json.dumps(
+            {
+                "data": [],
+                "links": {
+                    "self": "https://api.appstoreconnect.apple.com/v1/appStoreVersionLocalizations/loc-en/placements?include=image%2Cvideo"
+                },
+            }
+        ).encode("utf-8")
+        empty_shot = asc_observation_adapter.screenshot_observations(
+            plan,
+            empty_resp,
+            {
+                "target": plan["target"],
+                "artifact_id": "art_s1",
+                "localization_id": "loc-en",
+                "remote_id": "pl_std_shot",
+                "observed_at": now_iso,
+                "evidence_reference": "asc:localizations-placements:en-US",
+            },
+        )
+        self.assertEqual(
+            [(o["gate"], o["facts"]) for o in empty_shot],
+            [("upload", {"found": False})],
+        )
+        empty_prev = asc_observation_adapter.preview_observations(
+            plan,
+            empty_resp,
+            {
+                "target": plan["target"],
+                "artifact_id": "art_v1",
+                "localization_id": "loc-en",
+                "remote_id": "pl_std_prev",
+                "observed_at": now_iso,
+                "evidence_reference": "asc:localizations-placements:en-US",
+            },
+        )
+        self.assertEqual(
+            [(o["gate"], o["facts"]) for o in empty_prev],
+            [("upload", {"found": False})],
+        )
+
     def test_export_publication_git_mode_emits_portable_creative_manifest(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             repo = Path(tmp_dir).resolve()
@@ -979,6 +1021,16 @@ class TestHeaderSearchVideoAndManifest(unittest.TestCase):
                 ],
             }
             plan = store.plan_publication(delivery["id"], commit, cpp_target)
+            # Both plan asc_guidance and write=False dry-run export must scope creative_manifest to approved en-US only
+            guidance_entries = plan["asc_guidance"]["creative_manifest"]["entries"]
+            self.assertEqual(len(guidance_entries), 1)
+            self.assertEqual(guidance_entries[0]["locale"], "en-US")
+            dry_export = store.export_publication(plan["id"], write=False)
+            self.assertEqual(
+                dry_export["handoff"]["asc_guidance"]["creative_manifest"]["entries"],
+                guidance_entries,
+            )
+
             exported = store.export_publication(plan["id"], write=True)
 
             cm_path = Path(exported["creative_manifest_path"])

@@ -737,7 +737,12 @@ class PublicationOperations:
                     'idempotency_key': hashlib.sha256(canonical({'delivery': delivery['manifest_sha256'], 'target': remote_target})).hexdigest()}
             if archive_repository is not None:
                 body['archive_repository'] = archive_repository
-            guidance = asc_delivery_guidance(manifest, config, delivery.get('target'), upload_method=upload_method)
+            approved_ids = {a['artifact_id'] for a in assets}
+            scoped_manifest = {
+                **manifest,
+                'assets': [a for a in manifest.get('assets', []) if a.get('artifact_id') in approved_ids],
+            }
+            guidance = asc_delivery_guidance(scoped_manifest, config, delivery.get('target'), upload_method=upload_method)
             if guidance is not None:
                 body['asc_guidance'] = guidance
             result = self._record('publications', body, 'plan')
