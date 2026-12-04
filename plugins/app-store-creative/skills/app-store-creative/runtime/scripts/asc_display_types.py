@@ -31,8 +31,50 @@ APPLE_SCREENSHOT_TYPES: dict[str, str] = {
 
 APP_CLIP_TARGETS: frozenset[str] = frozenset({"app_clip_header"})
 
+IOS_CREATIVE_PLACEMENT_TYPES: dict[str, tuple[str, ...]] = {
+    "ios_product_page_header": ("PRODUCT_PAGE_HEADER_ASSET",),
+    "ios_search_results": ("APP_STORE_SEARCH_RESULTS_ASSET",),
+    "ios_header_search_universal": ("PRODUCT_PAGE_HEADER_ASSET", "APP_STORE_SEARCH_RESULTS_ASSET"),
+}
+
+IOS_CREATIVE_ASSET_TARGETS: frozenset[str] = frozenset(IOS_CREATIVE_PLACEMENT_TYPES)
+
+IOS_CREATIVE_VIDEO_TARGETS: frozenset[str] = frozenset({
+    "ios_product_page_header",
+    "ios_search_results",
+})
+
+# Official Apple Creative Assets Art Safe Area coordinates (physical pixels).
+CREATIVE_SAFE_AREAS: dict[str, dict[str, int]] = {
+    "ios_product_page_header": {
+        "x": 1097,
+        "y": 493,
+        "width": 1646,
+        "height": 661,
+        "canvas_width": 3840,
+        "canvas_height": 1646,
+    },
+    "ios_search_results": {
+        "x": 836,
+        "y": 765,
+        "width": 2168,
+        "height": 1030,
+        "canvas_width": 3840,
+        "canvas_height": 2560,
+    },
+    "ios_header_search_universal": {
+        "x": 1921,
+        "y": 660,
+        "width": 1402,
+        "height": 962,
+        "canvas_width": 5244,
+        "canvas_height": 2950,
+    },
+}
+
 APP_PREVIEW_UNSUPPORTED_TARGETS: frozenset[str] = frozenset({
     "app_clip_header",
+    "ios_header_search_universal",
     "watch_ultra",
     "google_play_phone",
     "google_play_tablet_7",
@@ -67,9 +109,12 @@ ASSET_LIBRARY_PLACEMENT_GROUPS: dict[str, str] = {
     "ipad_12_9_landscape": "IPAD_129_PROFILE",
     "mac_16_10": "MAC_PROFILE",
     "watch_ultra": "WATCH_ULTRA_PROFILE",
+    "ios_product_page_header": "DEFAULT_PROFILE",
+    "ios_search_results": "DEFAULT_PROFILE",
+    "ios_header_search_universal": "DEFAULT_PROFILE",
 }
 
-# Verified App Preview video resolutions per target and orientation.
+# Verified App Preview & Creative Asset video resolutions per target and orientation.
 APP_PREVIEW_SPECS: dict[str, dict[str, tuple[int, int]]] = {
     "iphone_6_9": {"portrait": (886, 1920), "landscape": (1920, 886)},
     "iphone_6_9_landscape": {"portrait": (886, 1920), "landscape": (1920, 886)},
@@ -87,6 +132,8 @@ APP_PREVIEW_SPECS: dict[str, dict[str, tuple[int, int]]] = {
     "ipad_13_landscape": {"portrait": (1200, 1600), "landscape": (1600, 1200)},
     "ipad_12_9": {"portrait": (1200, 1600), "landscape": (1600, 1200)},
     "ipad_12_9_landscape": {"portrait": (1200, 1600), "landscape": (1600, 1200)},
+    "ios_product_page_header": {"portrait": (3840, 1646), "landscape": (3840, 1646)},
+    "ios_search_results": {"portrait": (3840, 2560), "landscape": (3840, 2560)},
     "mac_16_10": {"portrait": (1920, 1080), "landscape": (1920, 1080)},
 }
 
@@ -97,17 +144,25 @@ def target_platform(target: str) -> str:
         return "MAC_OS"
     if target.startswith("google_play_"):
         return "ANDROID"
-    if target.startswith(("iphone_", "ipad_", "watch_")) or target in APP_CLIP_TARGETS:
+    if (
+        target.startswith(("iphone_", "ipad_", "watch_"))
+        or target in APP_CLIP_TARGETS
+        or target in IOS_CREATIVE_ASSET_TARGETS
+    ):
         return "IOS"
     return "IOS"
 
 
 def is_landscape_target(target: str) -> bool:
     """Return True when the target canvas is landscape-oriented."""
-    return target.endswith("_landscape") or target in (
-        "mac_16_10",
-        "app_clip_header",
-        "google_play_feature_graphic",
+    return (
+        target.endswith("_landscape")
+        or target in IOS_CREATIVE_ASSET_TARGETS
+        or target in (
+            "mac_16_10",
+            "app_clip_header",
+            "google_play_feature_graphic",
+        )
     )
 
 
@@ -119,7 +174,7 @@ def default_preview_dimensions(
 ) -> tuple[int, int]:
     """Resolve official App Preview (width, height) for a target and orientation."""
     if target and target in APP_PREVIEW_UNSUPPORTED_TARGETS:
-        raise ValueError(f"Target '{target}' does not support App Preview videos")
+        raise ValueError(f"Target '{target}' does not support App Preview or creative videos")
     if target and target in APP_PREVIEW_SPECS:
         resolved_orientation = orientation or ("landscape" if is_landscape_target(target) else "portrait")
         spec = APP_PREVIEW_SPECS[target]
@@ -132,18 +187,57 @@ def default_preview_dimensions(
     return (1920, 886)
 
 
+def is_valid_search_results_dimensions(width: int, height: int) -> bool:
+    """Return True when (width, height) satisfies ASC 3:2 Search Results bounds (1920x1280..3840x2560)."""
+    return 1920 <= width <= 3840 and 1280 <= height <= 2560 and width * 2 == height * 3
+
+
 def asc_upload_spec(
     target: str,
     role: str = "screenshot",
     upload_method: str | None = None,
 ) -> dict[str, Any]:
-    """Return structured ASC publication guidance for screenshots, previews, or App Clip headers."""
+    """Return structured ASC publication guidance for screenshots, previews, App Clip, or Creative Assets."""
     if target in APP_CLIP_TARGETS:
         return {
             "surface": "app_clip_header",
             "upload_method": "app-clips-header-images",
             "command_hint": "asc app-clips header-images create --localization-id <LOC_ID> --file <FILE>",
             "dimensions": [1800, 1200],
+        }
+    if target in IOS_CREATIVE_ASSET_TARGETS:
+        if role == "preview" and target not in IOS_CREATIVE_VIDEO_TARGETS:
+            raise ValueError(f"Target '{target}' does not support creative video assets")
+        placements = list(IOS_CREATIVE_PLACEMENT_TYPES[target])
+        item_type = "appAssetLibraryVideos" if role == "preview" else "appAssetLibraryImages"
+        media_subcmd = "videos" if role == "preview" else "images"
+        media_flag = "--video-id" if role == "preview" else "--image-id"
+        swap_steps = [
+            (
+                f"asc localizations placements swap --localization-id <LOC_ID> {media_flag} <ASSET_ID> "
+                f"--placement-type {ptype} --placement-id "
+                + ("<OLD_PLACEMENT_ID>" if len(placements) == 1 else f"<OLD_{ptype}_PLACEMENT_ID>")
+                + " --confirm"
+            )
+            for ptype in placements
+        ]
+        return {
+            "surface": "creative_assets",
+            "upload_method": "asset-library-manifest",
+            "asset_category": "CREATIVE_ASSETS",
+            "placement_group": "DEFAULT_PROFILE",
+            "placement_types": placements,
+            "standalone_review_item_type": item_type,
+            "safe_area": CREATIVE_SAFE_AREAS[target],
+            "command_hint": (
+                "asc asset-library manifest apply --app <APP_ID> --version-id <VERSION_ID> "
+                "--manifest creative-assets.manifest.json --journal creative-assets.receipt.json --confirm"
+            ),
+            "standalone_swap_hint": (
+                f"asc asset-library {media_subcmd} upload --library-id <LIBRARY_ID> --file <FILE> && "
+                + " && ".join(swap_steps)
+                + f" && asc review items-add --submission <SUBMISSION_ID> --item-type {item_type} --item-id <ASSET_ID>"
+            ),
         }
     display_type = APPLE_SCREENSHOT_TYPES.get(target)
     placement_group = ASSET_LIBRARY_PLACEMENT_GROUPS.get(target)

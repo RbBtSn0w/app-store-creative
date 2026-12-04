@@ -163,7 +163,7 @@ class InputOperations:
         def visit(value):
             if isinstance(value, dict):
                 for key, item in value.items():
-                    if key in ('screenshot', 'source', 'imageUrl') and isinstance(item, str):
+                    if key in ('screenshot', 'auxiliaryScreenshot', 'source', 'imageUrl') and isinstance(item, str):
                         identity = imported_identity(item)
                         if identity:
                             references.add(identity)

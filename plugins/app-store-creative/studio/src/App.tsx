@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CaptureCopy } from './CaptureCopy';
 import { OpeningStory } from './OpeningStory';
 import { CardView } from './components/CardView';
-import { CreativeConfig, TargetDevice, TARGET_DIMENSIONS, publishingPlatformForTarget, targetPlatform, CardConfig, CardOffset } from './types';
-import { cardsForTarget, defaultCardLayout, localizedFields, resolveCard, updateVariant } from './project';
+import { CreativeConfig, type CreativeCropPreview, TargetDevice, TARGET_DIMENSIONS, isCreativeAssetTarget, publishingPlatformForTarget, targetPlatform, CardConfig, CardOffset } from './types';
+import { cardsForTarget, createTextCard, creativeImportVariantChange, creativeTargetConflict, defaultCardLayout, localizedFields, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
 import { releaseState } from './releaseState';
 import { ExportView } from './ExportView';
 import { STYLE_PRESETS } from './stylePresets';
@@ -27,7 +27,7 @@ import { CandidatePreviewMedia } from './CandidatePreviewMedia';
 import { StorageSettings } from './StorageSettings';
 import { ArchivePolicySettings } from './ArchivePolicySettings';
 import { loadStoragePreview, storageSaveConflict, assertCurrentSave, type StoragePreview } from './storagePreview';
-import { classifyPose } from './layoutReview';
+import { classifyPose, creativeCopyIssues } from './layoutReview';
 import { critiqueDraft, currentCritiqueSession, initialCritiqueDraft, type CritiqueDraftAction } from './critiqueDraft';
 
 const initialProject = (): CreativeConfig => ({
@@ -38,7 +38,7 @@ const initialProject = (): CreativeConfig => ({
 });
 const layouts: NonNullable<CardConfig['layout']>[] = ['phone_bottom', 'phone_center', 'phone_tilt_left', 'phone_tilt_right',
   'phone_bleed', 'phone_floating_isometric', 'phone_perspective_hero', 'mac_native_hero', 'mac_native_left', 'mac_native_right',
-  'landscape_hero', 'landscape_left', 'landscape_right', 'app_clip_banner', 'pure_text'];
+  'landscape_hero', 'landscape_left', 'landscape_right', 'app_clip_banner', 'header_billboard', 'search_showcase', 'pure_text'];
 const layoutName = (name: string) => name.replaceAll('_', ' ');
 const fileData = (file: File) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader(); reader.onerror = () => reject(new Error('Could not read capture'));
@@ -88,6 +88,7 @@ export const App: React.FC = () => {
   }, []);
   const [showCopyIdeas, setShowCopyIdeas] = useState(false);
   const [syncingCritique, setSyncingCritique] = useState(false);
+  const [cropPreview, setCropPreview] = useState<CreativeCropPreview>('none');
 
   const state = useRef(config); state.current = config;
   const targetRef = useRef<TargetDevice>(target); targetRef.current = target;
@@ -139,6 +140,9 @@ export const App: React.FC = () => {
 
   }, []);
   useEffect(() => {
+    if (!isCreativeAssetTarget(target) && cropPreview !== 'none') {
+      setCropPreview('none');
+    }
     if (exporting || creating || !config) return;
     if (Object.keys(config.publishing?.platforms || {}).length >= 1) {
       setStatus({});
@@ -248,25 +252,46 @@ export const App: React.FC = () => {
   };
   const importFiles = async (files: FileList | File[], replace = false) => {
     if (!state.current) return;
-    setOperation('import'); setBusy(true); setError('');
+    const fileList = Array.from(files);
+    if (!fileList.length) return;
     const assignmentTarget = target, assignmentLocale = locale;
+    const isSingleSlotCreative = isCreativeAssetTarget(assignmentTarget);
+    const importError = validateImportFileCount(assignmentTarget, fileList.length);
+    if (importError) {
+      setError(importError);
+      return;
+    }
+    setOperation('import'); setBusy(true); setError('');
     const visibleAtStart = cardsForTarget(state.current, assignmentTarget);
     const assignmentId = visibleAtStart.find(card => card.id === selected)?.id || visibleAtStart[0]?.id || '';
+    let createdSlotId = '';
+    let switchedTextLayout = false;
     try {
-      for (const [index, file] of Array.from(files).entries()) {
+      for (const [index, file] of fileList.entries()) {
         const { body } = await request('/api/assets', { name: file.name, data: await fileData(file) });
-        let id = assignmentId;
-        if (!replace || index > 0 || !id) {
+        let id = assignmentId || createdSlotId;
+        if (isSingleSlotCreative && id) {
+          // Reuse the single slot for Header/Search targets
+        } else if (!replace || index > 0 || !id) {
           id = `card-${crypto.randomUUID().slice(0, 8)}`;
-          const useScopedTarget = assignmentTarget === 'app_clip_header' || state.current.cards.some(c => !!c.targets?.length);
+          if (isSingleSlotCreative) createdSlotId = id;
+          const useScopedTarget = assignmentTarget === 'app_clip_header' || isSingleSlotCreative || state.current.cards.some(c => !!c.targets?.length);
           const newCard: CardConfig = { id, headline: file.name.replace(/\.[^.]+$/, ''),
             layout: defaultCardLayout(assignmentTarget),
             ...(useScopedTarget ? { targets: [assignmentTarget] } : {}) };
           edit(current => ({ ...current, cards: [...current.cards, newCard] })); setSelected(id);
         }
-        edit(current => updateVariant(current, id, assignmentTarget, assignmentLocale, { screenshot: body.path }));
+        edit(current => {
+          const change = creativeImportVariantChange(current, id, assignmentTarget, assignmentLocale, body.path);
+          if (change.layout) switchedTextLayout = true;
+          return updateVariant(current, id, assignmentTarget, assignmentLocale, change);
+        });
       }
-      setNotice('Captures imported. Review assignments and copy before exporting.');
+      setNotice(
+        switchedTextLayout
+          ? 'Capture imported and switched placement layout from text-only so the capture renders.'
+          : 'Captures imported. Review assignments and copy before exporting.',
+      );
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
   };
@@ -444,8 +469,16 @@ export const App: React.FC = () => {
           <label>App name<input required value={config.project.name} onChange={event => edit(current => ({ ...current, project: { ...current.project, name: event.target.value } }))} /></label>
           <label>Bundle ID<input required value={config.project.bundleId} onChange={event => edit(current => ({ ...current, project: { ...current.project, bundleId: event.target.value } }))} /></label>
           <label>Languages (comma separated)<input required defaultValue={(config.project.locales || [defaultLocale]).join(', ')} onChange={event => { const locales = [...new Set(event.target.value.split(',').map(value => value.trim()).filter(Boolean))]; edit(current => ({ ...current, project: { ...current.project, locales, defaultLocale: locales[0] || 'en-US' } })); }} /></label>
-          <fieldset><legend>Targets</legend><div className="grid grid-cols-2 gap-2 mt-2">{Object.entries(TARGET_DIMENSIONS).map(([id, dimensions]) => <label className="flex gap-2 items-center" key={id}>
-            <input type="checkbox" checked={config.targets.includes(id as TargetDevice)} onChange={event => edit(current => ({ ...current, targets: event.target.checked ? [...current.targets, id as TargetDevice] : current.targets.filter(value => value !== id) }))} />{dimensions.displayName}</label>)}</div></fieldset>
+          <fieldset>
+            <legend>Targets</legend>
+            <p className="text-[11px] text-white/55 mt-1">Use either Dedicated Header & Search (`21:9` + `3:2`) or the Universal `16:9` asset, not both.</p>
+            <div className="grid grid-cols-2 gap-2 mt-2">{Object.entries(TARGET_DIMENSIONS).map(([id, dimensions]) => <label className="flex gap-2 items-center" key={id}>
+            <input type="checkbox" checked={config.targets.includes(id as TargetDevice)} onChange={event => {
+              const res = toggleCreativeTarget(config.targets, id as TargetDevice, event.target.checked);
+              edit(current => ({ ...current, targets: toggleCreativeTarget(current.targets, id as TargetDevice, event.target.checked).targets }));
+              if (res.notice) setNotice(res.notice);
+            }} />{dimensions.displayName}</label>)}</div>
+          </fieldset>
           <button disabled={saving || !config.targets.length} className="primary" type="submit">Create project</button>
         </fieldset>
       </form>
@@ -587,11 +620,30 @@ export const App: React.FC = () => {
               {Object.entries(STYLE_PRESETS).map(([id, preset]) => <option key={id} value={id}>{preset.name}</option>)}
             </select>
           </label>
+          {isCreativeAssetTarget(target) && (
+            <label className="text-xs font-medium flex items-center gap-1.5">
+              <span className="text-white/60">Crop Preview:</span>
+              <select value={cropPreview} onChange={event => setCropPreview(event.target.value as CreativeCropPreview)} className="text-xs bg-[#1A1F2C] border border-white/15 rounded-lg px-2 py-1">
+                <option value="none">Safe Area only</option>
+                <option value="iphone_portrait">iPhone Portrait</option>
+                <option value="iphone_landscape">iPhone Landscape</option>
+                <option value="ipad">iPad</option>
+              </select>
+            </label>
+          )}
           <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer ml-auto">
             <input type="checkbox" checked={!!config.connectedTrack} onChange={event => edit(current => ({ ...current, connectedTrack: event.target.checked }))} />
             Connected panorama track
           </label>
         </fieldset>
+        {(() => {
+          const targetConflict = creativeTargetConflict(config.targets);
+          return targetConflict ? (
+            <p role="alert" className="mx-6 mt-3 px-3 py-2 rounded-xl bg-amber-950/40 border border-amber-400/30 text-xs text-amber-200">
+              ⚠️ {targetConflict}
+            </p>
+          ) : null;
+        })()}
 
         {/* Narrow Viewport (Sidecar / Mobile) Tab Switcher */}
         <div className="flex lg:hidden border-b border-white/10 bg-[#0C0F17] px-4 py-2 gap-2 text-xs">
@@ -625,8 +677,25 @@ export const App: React.FC = () => {
             <div className="flex justify-between items-center">
               <h2 className="font-semibold text-sm">Screenshots · {visibleCards.length}</h2>
             </div>
-            <label className="upload text-xs block text-center py-2">Add real captures<input type="file" accept="image/png,image/jpeg" multiple disabled={busy || saving} onChange={event => { if (event.target.files) void importFiles(event.target.files); event.target.value = ''; }} /></label>
-            <button className="w-full text-xs" disabled={busy || saving} onClick={() => { const id = `card-${crypto.randomUUID().slice(0, 8)}`; edit(current => ({ ...current, cards: [...current.cards, { id, headline: 'Your headline', layout: 'pure_text' }] })); setSelected(id); }}>Add text card</button>
+            {isCreativeAssetTarget(target) && (
+              <div className="text-[11px] px-2.5 py-1.5 rounded-lg bg-cyan-950/40 border border-cyan-400/30 text-cyan-200 font-medium">
+                Single-slot (max 1) · Art Safe Area
+              </div>
+            )}
+            <label className="upload text-xs block text-center py-2">
+              {isCreativeAssetTarget(target)
+                ? (visibleCards.length >= 1 ? 'Replace slot capture' : 'Add slot capture')
+                : 'Add real captures'}
+              <input type="file" accept="image/png,image/jpeg" multiple={!isCreativeAssetTarget(target)} disabled={busy || saving} onChange={event => { if (event.target.files) void importFiles(event.target.files); event.target.value = ''; }} />
+            </label>
+            {isCreativeAssetTarget(target) && visibleCards.length >= 1 && (
+              <p className="text-[11px] text-white/50">Header/Search placements allow 1 asset per locale.</p>
+            )}
+            <button className="w-full text-xs" disabled={busy || saving || (isCreativeAssetTarget(target) && visibleCards.length >= 1)} onClick={() => {
+              const id = `card-${crypto.randomUUID().slice(0, 8)}`;
+              edit(current => ({ ...current, cards: [...current.cards, createTextCard(current, target, id)] }));
+              setSelected(id);
+            }}>Add text card</button>
             {visibleCards.length >= 2 && <OpeningStory key={`${target}:${JSON.stringify(visibleCards.map(card => card.id))}`}
               config={config} target={target} locale={locale} disabled={busy || saving}
               onDraft={openings => edit(current => ({ ...current, studio: { ...current.studio, openings } }))}
@@ -661,6 +730,7 @@ export const App: React.FC = () => {
                   }`} onClick={() => setSelected(card.id)}>
                     <CardView card={resolveCard(config, card, target, locale)} index={index} totalCards={visibleCards.length}
                       target={target} theme={config.theme} locale={locale} connected={config.connectedTrack}
+                      cropPreview={cropPreview}
                       onUpdateText={(field, value) => edit(current => updateVariant(current, card.id, target, locale, { [field]: value }))}
                       onReview={findings => { const key = `${target}/${locale}/${card.id}`, value = findings.join('. ');
                         setLayoutFindings(current => current[key] === value ? current : { ...current, [key]: value }); }} />
@@ -733,6 +803,24 @@ export const App: React.FC = () => {
                       <label className="text-xs font-medium text-white/80">Subheadline</label>
                       <textarea rows={2} value={resolved.subheadline || ''} onChange={event => mutate({ subheadline: event.target.value })} className="w-full text-xs" />
                     </div>
+                    {isCreativeAssetTarget(target) && (() => {
+                      const creativeCompliance = creativeCopyIssues(resolved.headline, resolved.subheadline, resolved.badges);
+                      return creativeCompliance.length > 0 ? (
+                        <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-400/30 text-[11px] text-amber-200 space-y-1">
+                          <div className="font-semibold">Header/Search Copy Compliance</div>
+                          {creativeCompliance.map((issue, idx) => <div key={idx}>⚠️ {issue}</div>)}
+                        </div>
+                      ) : (
+                        <div className="px-2.5 py-1.5 rounded-xl bg-emerald-950/40 border border-emerald-400/30 text-[11px] text-emerald-300 font-medium">
+                          ✓ Header/Search marketing compliance OK
+                        </div>
+                      );
+                    })()}
+                    {layoutFindings[`${target}/${locale}/${active.id}`] && (
+                      <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-[11px] text-amber-200">
+                        ⚠️ {layoutFindings[`${target}/${locale}/${active.id}`]}
+                      </div>
+                    )}
                     <div className="space-y-1">
                       <label className="text-xs font-medium text-white/80">Composition</label>
                       <select value={resolved.layout || defaultCardLayout(target)} onChange={event => mutate({ layout: event.target.value as CardConfig['layout'] })} className="w-full text-xs">

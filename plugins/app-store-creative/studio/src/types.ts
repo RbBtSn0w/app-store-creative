@@ -24,6 +24,9 @@ export type TargetDevice =
   | 'ipad_12_9'
   | 'ipad_12_9_landscape'
   | 'app_clip_header'
+  | 'ios_product_page_header'
+  | 'ios_search_results'
+  | 'ios_header_search_universal'
   | 'mac_16_10'
   | 'watch_ultra'
   | 'google_play_phone'
@@ -56,6 +59,9 @@ export const TARGET_DIMENSIONS: Record<TargetDevice, DeviceDimensions> = {
   ipad_12_9: { width: 2048, height: 2732, displayName: 'iPad Pro 12.9"', aspectRatio: '2048/2732' },
   ipad_12_9_landscape: { width: 2732, height: 2048, displayName: 'iPad Pro 12.9" (Landscape)', aspectRatio: '2732/2048' },
   app_clip_header: { width: 1800, height: 1200, displayName: 'App Clip Header Card (3:2)', aspectRatio: '3/2' },
+  ios_product_page_header: { width: 3840, height: 1646, displayName: 'iOS Product Page Header (21:9)', aspectRatio: '3840/1646' },
+  ios_search_results: { width: 3840, height: 2560, displayName: 'iOS Search Results (3:2)', aspectRatio: '3/2' },
+  ios_header_search_universal: { width: 5244, height: 2950, displayName: 'iOS Header & Search Universal (16:9)', aspectRatio: '5244/2950' },
   mac_16_10: { width: 2880, height: 1800, displayName: 'MacBook Pro 16:10', aspectRatio: '16/10' },
   watch_ultra: { width: 410, height: 502, displayName: 'Apple Watch Ultra', aspectRatio: '410/502' },
   google_play_phone: { width: 1080, height: 2400, displayName: 'Google Play Phone (9:20)', aspectRatio: '9/20' },
@@ -63,6 +69,81 @@ export const TARGET_DIMENSIONS: Record<TargetDevice, DeviceDimensions> = {
   google_play_tablet_10: { width: 1600, height: 2560, displayName: 'Google Play 10" Tablet', aspectRatio: '10/16' },
   google_play_feature_graphic: { width: 1024, height: 500, displayName: 'Google Play Feature Graphic', aspectRatio: '1024/500' },
 };
+
+export type CreativeAssetTarget =
+  | 'ios_product_page_header'
+  | 'ios_search_results'
+  | 'ios_header_search_universal';
+
+export const IOS_CREATIVE_ASSET_TARGETS: readonly CreativeAssetTarget[] = [
+  'ios_product_page_header',
+  'ios_search_results',
+  'ios_header_search_universal',
+];
+
+export function isCreativeAssetTarget(target: TargetDevice): target is CreativeAssetTarget {
+  return (IOS_CREATIVE_ASSET_TARGETS as readonly string[]).includes(target);
+}
+
+export interface SafeAreaBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export const CREATIVE_SAFE_AREAS_PHYSICAL: Record<CreativeAssetTarget, SafeAreaBounds> = {
+  ios_product_page_header: { left: 1097, top: 493, width: 1646, height: 661 },
+  ios_search_results: { left: 836, top: 765, width: 2168, height: 1030 },
+  ios_header_search_universal: { left: 1921, top: 660, width: 1402, height: 962 },
+};
+
+export type CreativeCropPreview = 'none' | 'iphone_portrait' | 'iphone_landscape' | 'ipad';
+
+export function getCreativeCropBounds(target: TargetDevice, preview: CreativeCropPreview): SafeAreaBounds | undefined {
+  if (preview === 'none' || !isCreativeAssetTarget(target)) return undefined;
+  const info = getTargetScalingInfo(target);
+  const safeArea = info.safeArea;
+  if (!safeArea) return undefined;
+  const { baseCanvasWidth, baseCanvasHeight } = info;
+
+  let width: number;
+  let height: number;
+  if (preview === 'iphone_portrait') {
+    if (target === 'ios_product_page_header') {
+      height = baseCanvasHeight;
+      width = Math.min(baseCanvasWidth, Math.max(safeArea.width * 1.12, baseCanvasHeight * 1.35));
+    } else {
+      height = Math.min(baseCanvasHeight, Math.max(safeArea.height * 1.25, safeArea.width / 1.15));
+      width = Math.min(baseCanvasWidth, Math.max(safeArea.width * 1.15, height * 1.15));
+    }
+  } else if (preview === 'iphone_landscape') {
+    width = baseCanvasWidth;
+    height = Math.min(baseCanvasHeight, Math.max(safeArea.height * 1.22, baseCanvasWidth / 2.35));
+  } else {
+    height = Math.min(baseCanvasHeight, Math.max(safeArea.height * 1.35, baseCanvasHeight * 0.88));
+    width = Math.min(baseCanvasWidth, Math.max(safeArea.width * 1.25, height * 1.5));
+  }
+
+  width = Math.min(baseCanvasWidth, Math.max(safeArea.width, Math.round(width)));
+  height = Math.min(baseCanvasHeight, Math.max(safeArea.height, Math.round(height)));
+
+  const centerX = safeArea.left + safeArea.width / 2;
+  const centerY = safeArea.top + safeArea.height / 2;
+  let left = Math.max(0, Math.min(baseCanvasWidth - width, Math.round(centerX - width / 2)));
+  let top = Math.max(0, Math.min(baseCanvasHeight - height, Math.round(centerY - height / 2)));
+
+  if (left > safeArea.left) left = Math.max(0, Math.floor(safeArea.left));
+  if (left + width < safeArea.left + safeArea.width) {
+    left = Math.max(0, Math.min(left, baseCanvasWidth - width));
+  }
+  if (top > safeArea.top) top = Math.max(0, Math.floor(safeArea.top));
+  if (top + height < safeArea.top + safeArea.height) {
+    top = Math.max(0, Math.min(top, baseCanvasHeight - height));
+  }
+
+  return { left, top, width, height };
+}
 
 export interface TargetScalingInfo {
   baseCanvasWidth: number;
@@ -77,6 +158,8 @@ export interface TargetScalingInfo {
   isDuoOuter: boolean;
   isDuoInner: boolean;
   isAppClip: boolean;
+  isCreativePlacement: boolean;
+  safeArea?: SafeAreaBounds;
 }
 
 export const TARGET_BASE_SCALING: Record<TargetDevice, { baseCanvasWidth: number; baseCanvasHeight: number; exportScale: number }> = {
@@ -97,6 +180,9 @@ export const TARGET_BASE_SCALING: Record<TargetDevice, { baseCanvasWidth: number
   ipad_12_9: { baseCanvasWidth: 512, baseCanvasHeight: 683, exportScale: 4.0 },
   ipad_12_9_landscape: { baseCanvasWidth: 683, baseCanvasHeight: 512, exportScale: 4.0 },
   app_clip_header: { baseCanvasWidth: 600, baseCanvasHeight: 400, exportScale: 3.0 },
+  ios_product_page_header: { baseCanvasWidth: 1920, baseCanvasHeight: 823, exportScale: 2.0 },
+  ios_search_results: { baseCanvasWidth: 960, baseCanvasHeight: 640, exportScale: 4.0 },
+  ios_header_search_universal: { baseCanvasWidth: 2622, baseCanvasHeight: 1475, exportScale: 2.0 },
   mac_16_10: { baseCanvasWidth: 720, baseCanvasHeight: 450, exportScale: 4.0 },
   watch_ultra: { baseCanvasWidth: 205, baseCanvasHeight: 251, exportScale: 2.0 },
   google_play_phone: { baseCanvasWidth: 360, baseCanvasHeight: 800, exportScale: 3.0 },
@@ -112,6 +198,7 @@ export function getTargetScalingInfo(target: TargetDevice): TargetScalingInfo {
   const isDuoOuter = target.startsWith('iphone_duo_outer');
   const isDuoInner = target.startsWith('iphone_duo_inner');
   const isAppClip = target === 'app_clip_header';
+  const isCreativePlacement = isCreativeAssetTarget(target);
   const targetDim = TARGET_DIMENSIONS[target] || TARGET_DIMENSIONS.iphone_6_9;
   const isLandscape = targetDim.width > targetDim.height;
 
@@ -120,6 +207,16 @@ export function getTargetScalingInfo(target: TargetDevice): TargetScalingInfo {
     baseCanvasHeight: Math.round((isFeatureGraphic ? 512 : isMac ? 720 : isTablet ? 512 : 440) * (targetDim.height / targetDim.width)),
     exportScale: targetDim.width / (isFeatureGraphic ? 512 : isMac ? 720 : isTablet ? 512 : 440),
   };
+
+  const physSafe = isCreativeAssetTarget(target) ? CREATIVE_SAFE_AREAS_PHYSICAL[target] : undefined;
+  const safeArea = physSafe
+    ? {
+        left: physSafe.left / scaling.exportScale,
+        top: physSafe.top / scaling.exportScale,
+        width: physSafe.width / scaling.exportScale,
+        height: physSafe.height / scaling.exportScale,
+      }
+    : undefined;
 
   return {
     baseCanvasWidth: scaling.baseCanvasWidth,
@@ -134,6 +231,8 @@ export function getTargetScalingInfo(target: TargetDevice): TargetScalingInfo {
     isDuoOuter,
     isDuoInner,
     isAppClip,
+    isCreativePlacement,
+    ...(safeArea ? { safeArea } : {}),
   };
 }
 
@@ -180,6 +279,8 @@ export interface LocalizedCard {
   headline?: string;
   subheadline?: string;
   screenshot?: string;
+  auxiliaryScreenshot?: string;
+  badges?: string[];
   inheritDefault?: boolean;
 }
 
@@ -187,6 +288,8 @@ export interface CardVariant {
   headline?: string;
   subheadline?: string;
   screenshot?: string;
+  auxiliaryScreenshot?: string;
+  badges?: string[];
   layout?: CardConfig['layout'];
   deviceOffset?: CardOffset;
   localizations?: Record<string, LocalizedCard>;
@@ -197,6 +300,8 @@ export interface CardConfig {
   headline: string;
   subheadline?: string;
   screenshot?: string;
+  auxiliaryScreenshot?: string;
+  badges?: string[];
   layout?:
     | 'mac_native_hero'
     | 'mac_native_left'
@@ -215,7 +320,9 @@ export interface CardConfig {
     | 'landscape_hero'
     | 'landscape_left'
     | 'landscape_right'
-    | 'app_clip_banner';
+    | 'app_clip_banner'
+    | 'header_billboard'
+    | 'search_showcase';
   deviceOffset?: CardOffset;
   customBackground?: BackgroundConfig;
   targets?: TargetDevice[];

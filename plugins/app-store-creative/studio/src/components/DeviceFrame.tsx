@@ -67,6 +67,9 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({
   const isWatch = target.startsWith('watch_');
   const isAndroidPhone = target === 'google_play_phone';
   const isAppClip = target === 'app_clip_header';
+  const isCreativeHeader = target === 'ios_product_page_header';
+  const isCreativeSearch = target === 'ios_search_results';
+  const isCreativeUniversal = target === 'ios_header_search_universal';
   const isDuoInner = target.startsWith('iphone_duo_inner');
   const isDuoOuter = target.startsWith('iphone_duo_outer');
   const isPhone55 = target === 'iphone_5_5' || target === 'iphone_5_5_landscape';
@@ -108,6 +111,46 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({
             </div>
           )}
         </div>
+      </div>
+    );
+  }
+
+  if (isCreativeHeader || isCreativeSearch || isCreativeUniversal) {
+    const family = isCreativeHeader
+      ? 'creative_header'
+      : isCreativeSearch
+      ? 'creative_search'
+      : 'creative_universal';
+    const ratio = isCreativeHeader ? 3840 / 1646 : isCreativeSearch ? 1.5 : 5244 / 2950;
+    const frameW = Math.min(maxWidth, Math.round(maxHeight * ratio));
+    const frameH = Math.round(frameW / ratio);
+    return (
+      <div data-device-frame data-device-family={family}
+        className={`relative select-none ${getShadow()} ${className}`}
+        style={{
+          transform: transform3d,
+          transformOrigin: 'center center',
+          transformStyle: 'preserve-3d',
+        }}
+      >
+        {screenshot ? (
+          <img
+            src={screenshot}
+            alt="App Store Creative Showcase"
+            className="block object-contain rounded-[18px] ring-1 ring-white/20"
+            style={{ width: 'auto', height: 'auto', maxWidth, maxHeight }}
+          />
+        ) : (
+          <div
+            className="relative rounded-[20px] overflow-hidden ring-1 ring-white/15 bg-[#0B0F19]"
+            style={{ width: `${frameW}px`, height: `${frameH}px` }}
+          >
+            <div className="w-full h-full bg-gradient-to-br from-cyan-500/20 via-slate-900 to-indigo-500/25 p-5 flex flex-col justify-between text-white">
+              <div className="h-3.5 w-24 bg-white/25 rounded" />
+              <div className="h-14 bg-white/10 border border-white/15 rounded-xl" />
+            </div>
+          </div>
+        )}
       </div>
     );
   }

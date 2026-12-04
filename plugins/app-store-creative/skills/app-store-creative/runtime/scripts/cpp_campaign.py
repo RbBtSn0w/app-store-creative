@@ -7,7 +7,11 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from asc_display_types import IOS_SCREENSHOT_TYPES
+from asc_display_types import (
+    IOS_CREATIVE_ASSET_TARGETS,
+    IOS_SCREENSHOT_TYPES,
+    is_valid_search_results_dimensions,
+)
 from export_engine import TARGET_SPECS
 from record_primitives import canonical
 from studio_contract import inspect_png
@@ -95,8 +99,18 @@ def compile_plan(root, key, proposal=None, inventory=None):
         required(brief, field)
     locales = strings(brief['locales'], 'locales')
     targets = strings(brief['targets'], 'targets')
-    if any(t not in TARGET_SPECS or not t.startswith(('iphone_', 'ipad_')) for t in targets):
+    if any(
+        t not in TARGET_SPECS
+        or not (t.startswith(('iphone_', 'ipad_')) or t in IOS_CREATIVE_ASSET_TARGETS)
+        for t in targets
+    ):
         raise ValueError('Unsupported CPP target')
+    if 'ios_header_search_universal' in targets and (
+        'ios_product_page_header' in targets or 'ios_search_results' in targets
+    ):
+        raise ValueError(
+            "Universal target 'ios_header_search_universal' cannot be combined with dedicated header or search targets"
+        )
     verified(root, brief['releaseEvidence'])
     if datetime.fromisoformat(required(stock, 'observedAt')).tzinfo is None:
         raise ValueError('Inventory needs an observation timezone')
@@ -175,7 +189,11 @@ def compile_plan(root, key, proposal=None, inventory=None):
             groups = [strings(ids, 'media', empty=True) for ids in (
                 default.get('media', {}).get(target, []), original, after.get('media', {}).get(target, original))]
             roles = [assets.get(aid, {}).get('role') for aid in groups[-1]]
-            if roles.count('screenshot') > 10 or roles.count('preview') > 3:
+            is_creative_target = target in IOS_CREATIVE_ASSET_TARGETS
+            if is_creative_target:
+                if len(groups[-1]) > 1:
+                    gaps.append(f'Creative placement limit exceeded for {locale}/{target}: at most 1 image or video')
+            elif roles.count('screenshot') > 10 or roles.count('preview') > 3:
                 gaps.append(f'Media limit exceeded for {locale}/{target}: at most 10 screenshots and 3 previews')
             if not groups[-1]:
                 gaps.append(f'Provide media for {locale}/{target}')
@@ -189,18 +207,23 @@ def compile_plan(root, key, proposal=None, inventory=None):
                 required(asset, 'artifactId')
                 path = verified(root, asset)
                 if asset['role'] == 'screenshot':
-                    if target not in IOS_SCREENSHOT_TYPES:
+                    if not is_creative_target and target not in IOS_SCREENSHOT_TYPES:
                         raise ValueError(f'Unsupported CPP screenshot target: {target}')
                     w, h, alpha = inspect_png(path.read_bytes())
                     if alpha:
                         raise ValueError('CPP screenshots must be opaque')
                     spec = TARGET_SPECS[target]
-                    if target.endswith('_landscape'):
+                    if target == 'ios_search_results':
+                        if not is_valid_search_results_dimensions(w, h):
+                            raise ValueError('Search Results dimensions must be 3:2 between 1920x1280 and 3840x2560')
+                    elif target.endswith('_landscape') or is_creative_target:
                         if (w, h) != (spec['width'], spec['height']):
                             raise ValueError('Landscape screenshot dimensions do not match target')
                     elif sorted((w, h)) != sorted((spec['width'], spec['height'])):
                         raise ValueError('Screenshot dimensions do not match target')
                 elif asset['role'] == 'preview' and path.suffix.lower() in ('.mov', '.mp4', '.m4v'):
+                    if target == 'ios_header_search_universal':
+                        raise ValueError("Universal target 'ios_header_search_universal' supports static PNG images only")
                     poster = asset.get('poster')
                     if poster is not None:
                         if poster.get('previewSha256') != asset['sha256']:

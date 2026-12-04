@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardsForTarget, defaultCardLayout, resolveCard, updateVariant } from './project';
+import { cardsForTarget, createTextCard, creativeImportVariantChange, creativeTargetConflict, defaultCardLayout, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
 import { publishingPlatformForTarget, targetPlatform, type CreativeConfig } from './types';
 
 const config: CreativeConfig = {
@@ -120,27 +120,35 @@ describe('reviewed target and locale assignments', () => {
     expect(resolved.headline).toBe('Mac Hero Headline');
     expect(resolved.subheadline).toBe('Mac Hero Subheadline');
   });
-  it('selects appropriate defaultCardLayout for landscape, iPhone Duo, Mac, and App Clip targets', () => {
+  it('selects appropriate defaultCardLayout for landscape, iPhone Duo, Mac, App Clip, and Creative targets', () => {
     expect(defaultCardLayout('mac_16_10')).toBe('mac_native_hero');
     expect(defaultCardLayout('app_clip_header')).toBe('app_clip_banner');
+    expect(defaultCardLayout('ios_product_page_header')).toBe('header_billboard');
+    expect(defaultCardLayout('ios_header_search_universal')).toBe('header_billboard');
+    expect(defaultCardLayout('ios_search_results')).toBe('search_showcase');
     expect(defaultCardLayout('iphone_6_9_landscape')).toBe('landscape_hero');
     expect(defaultCardLayout('ipad_13_landscape')).toBe('landscape_hero');
     expect(defaultCardLayout('iphone_duo_inner_landscape')).toBe('landscape_hero');
     expect(defaultCardLayout('iphone_duo_outer')).toBe('phone_bottom');
     expect(defaultCardLayout('iphone_duo_inner')).toBe('phone_bottom');
   });
-  it('filters cards by optional card.targets scoping', () => {
+  it('filters cards by optional card.targets scoping and requires explicit binding for creative placements', () => {
     const scoped: CreativeConfig = {
       ...config,
-      targets: ['iphone_6_9_landscape', 'app_clip_header'],
+      targets: ['iphone_6_9_landscape', 'app_clip_header', 'ios_product_page_header', 'ios_search_results'],
       cards: [
         { id: 'store-1', headline: 'Store 1', targets: ['iphone_6_9_landscape'] },
         { id: 'clip-1', headline: 'Clip 1', targets: ['app_clip_header'] },
+        { id: 'header-1', headline: 'Header Hero', targets: ['ios_product_page_header'] },
         { id: 'shared', headline: 'Shared' },
       ],
     };
     expect(cardsForTarget(scoped, 'iphone_6_9_landscape').map(c => c.id)).toEqual(['store-1', 'shared']);
     expect(cardsForTarget(scoped, 'app_clip_header').map(c => c.id)).toEqual(['clip-1', 'shared']);
+    expect(cardsForTarget(scoped, 'ios_product_page_header').map(c => c.id)).toEqual(['header-1']);
+    expect(cardsForTarget(scoped, 'ios_search_results').map(c => c.id)).toEqual([]);
+    expect(targetPlatform('ios_product_page_header')).toBe('IOS');
+    expect(targetPlatform('ios_search_results')).toBe('IOS');
     expect(targetPlatform('iphone_6_9_landscape')).toBe('IOS');
     expect(targetPlatform('mac_16_10')).toBe('MAC_OS');
     expect(targetPlatform('google_play_phone')).toBe('ANDROID');
@@ -172,6 +180,103 @@ describe('reviewed target and locale assignments', () => {
     expect(publishingPlatformForTarget(singleMap, 'iphone_6_9')).toBe('IOS');
     expect(publishingPlatformForTarget(singleMap, 'mac_16_10')).toBeUndefined();
     expect(publishingPlatformForTarget(config, 'iphone_6_9')).toBeUndefined();
+  });
+
+  it('prevents combining universal and dedicated Header/Search targets', () => {
+    expect(creativeTargetConflict(['ios_product_page_header', 'ios_search_results'])).toBeNull();
+    expect(creativeTargetConflict(['ios_header_search_universal', 'ios_product_page_header'])).toContain('ios_header_search_universal');
+
+    const switchedToUniversal = toggleCreativeTarget(
+      ['iphone_6_9', 'ios_product_page_header', 'ios_search_results'],
+      'ios_header_search_universal',
+      true,
+    );
+    expect(switchedToUniversal.targets).toEqual(['iphone_6_9', 'ios_header_search_universal']);
+    expect(switchedToUniversal.notice).toContain('Universal Header & Search');
+
+    const switchedToDedicated = toggleCreativeTarget(
+      ['iphone_6_9', 'ios_header_search_universal'],
+      'ios_search_results',
+      true,
+    );
+    expect(switchedToDedicated.targets).toEqual(['iphone_6_9', 'ios_search_results']);
+    expect(switchedToDedicated.notice).toContain('ios_search_results');
+  });
+
+  it('resolves localized auxiliaryScreenshot and badges on creative variants', () => {
+    const withAux: CreativeConfig = {
+      ...config,
+      targets: ['ios_product_page_header'],
+      cards: [
+        {
+          id: '07-header',
+          targets: ['ios_product_page_header'],
+          headline: 'Default',
+          screenshot: '/default.png',
+          auxiliaryScreenshot: '/aux-en.png',
+          badges: ['EN Badge'],
+          variants: {
+            ios_product_page_header: {
+              localizations: {
+                'zh-Hans': {
+                  headline: '中文',
+                  auxiliaryScreenshot: '/aux-zh.png',
+                  badges: ['中文标签'],
+                },
+              },
+            },
+          },
+        },
+      ],
+    };
+    const resolvedZh = resolveCard(withAux, withAux.cards[0], 'ios_product_page_header', 'zh-Hans');
+    expect(resolvedZh.auxiliaryScreenshot).toBe('/aux-zh.png');
+    expect(resolvedZh.badges).toEqual(['中文标签']);
+  });
+
+  it('rejects multi-file imports on single-slot creative targets and keeps text cards pure_text', () => {
+    expect(validateImportFileCount('ios_product_page_header', 2)).toContain('only 1 capture');
+    expect(validateImportFileCount('ios_search_results', 1)).toBeNull();
+    expect(validateImportFileCount('iphone_6_9', 3)).toBeNull();
+
+    const textCard = createTextCard(config, 'iphone_6_9', 'text-1');
+    expect(textCard.layout).toBe('pure_text');
+    expect(textCard.targets).toBeUndefined();
+
+    const creativeTextCard = createTextCard(config, 'ios_product_page_header', 'text-2');
+    expect(creativeTextCard.layout).toBe('pure_text');
+    expect(creativeTextCard.targets).toEqual(['ios_product_page_header']);
+  });
+
+  it('switches pure_text creative placement slots to a capture-visible layout on import while leaving standard cards untouched', () => {
+    const withTextHeader: CreativeConfig = {
+      ...config,
+      targets: ['iphone_6_9', 'ios_product_page_header', 'ios_search_results'],
+      cards: [
+        ...config.cards,
+        { id: 'hdr-text', headline: 'Header text', layout: 'pure_text', targets: ['ios_product_page_header'] },
+        { id: 'srch-keep', headline: 'Search visual', layout: 'search_showcase', targets: ['ios_search_results'] },
+        { id: 'phone-text', headline: 'Phone text', layout: 'pure_text' },
+      ],
+    };
+
+    const hdrChange = creativeImportVariantChange(withTextHeader, 'hdr-text', 'ios_product_page_header', 'en-US', '/hdr.png');
+    expect(hdrChange).toEqual({ screenshot: '/hdr.png', layout: 'header_billboard' });
+    const hdrUpdated = updateVariant(withTextHeader, 'hdr-text', 'ios_product_page_header', 'en-US', hdrChange);
+    expect(resolveCard(hdrUpdated, hdrUpdated.cards.find(c => c.id === 'hdr-text')!, 'ios_product_page_header', 'en-US')).toMatchObject({
+      screenshot: '/hdr.png',
+      layout: 'header_billboard',
+    });
+
+    // Non-pure_text creative slots keep their layout
+    expect(creativeImportVariantChange(withTextHeader, 'srch-keep', 'ios_search_results', 'en-US', '/srch.png')).toEqual({
+      screenshot: '/srch.png',
+    });
+
+    // Non-creative targets stay pure_text
+    expect(creativeImportVariantChange(withTextHeader, 'phone-text', 'iphone_6_9', 'en-US', '/phone-new.png')).toEqual({
+      screenshot: '/phone-new.png',
+    });
   });
 });
 

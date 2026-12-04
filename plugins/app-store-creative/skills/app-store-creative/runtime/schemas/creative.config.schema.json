@@ -93,6 +93,9 @@
           "ipad_12_9",
           "ipad_12_9_landscape",
           "app_clip_header",
+          "ios_product_page_header",
+          "ios_search_results",
+          "ios_header_search_universal",
           "mac_16_10",
           "watch_ultra",
           "google_play_phone",
@@ -233,6 +236,20 @@
             "type": "string",
             "description": "Relative path to raw source screenshot image"
           },
+          "auxiliaryScreenshot": {
+            "type": "string",
+            "description": "Optional secondary raw source capture displayed in the left Auxiliary Art Area on creative placements."
+          },
+          "badges": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "description": "Optional short marketing trust pills rendered below subheadline on Header/Search placements."
+          },
           "layout": {
             "type": "string",
             "enum": [
@@ -253,7 +270,9 @@
               "landscape_hero",
               "landscape_left",
               "landscape_right",
-              "app_clip_banner"
+              "app_clip_banner",
+              "header_billboard",
+              "search_showcase"
             ],
             "default": "phone_bottom"
           },
@@ -337,6 +356,9 @@
                 "ipad_12_9",
                 "ipad_12_9_landscape",
                 "app_clip_header",
+                "ios_product_page_header",
+                "ios_search_results",
+                "ios_header_search_universal",
                 "mac_16_10",
                 "watch_ultra",
                 "google_play_phone",
@@ -368,6 +390,9 @@
                 "ipad_12_9",
                 "ipad_12_9_landscape",
                 "app_clip_header",
+                "ios_product_page_header",
+                "ios_search_results",
+                "ios_header_search_universal",
                 "mac_16_10",
                 "watch_ultra",
                 "google_play_phone",
@@ -391,6 +416,19 @@
                   "type": "string",
                   "description": "Relative path to raw source screenshot image"
                 },
+                "auxiliaryScreenshot": {
+                  "type": "string",
+                  "description": "Optional secondary raw source capture displayed in the left Auxiliary Art Area on creative placements."
+                },
+                "badges": {
+                  "type": "array",
+                  "maxItems": 3,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  }
+                },
                 "layout": {
                   "type": "string",
                   "enum": [
@@ -411,7 +449,9 @@
                     "landscape_hero",
                     "landscape_left",
                     "landscape_right",
-                    "app_clip_banner"
+                    "app_clip_banner",
+                    "header_billboard",
+                    "search_showcase"
                   ],
                   "default": "phone_bottom"
                 },
@@ -458,6 +498,18 @@
                       "screenshot": {
                         "type": "string",
                         "description": "Relative path to the product capture for this locale"
+                      },
+                      "auxiliaryScreenshot": {
+                        "type": "string"
+                      },
+                      "badges": {
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40
+                        }
                       },
                       "inheritDefault": {
                         "type": "boolean",
@@ -601,6 +653,15 @@
           ],
           "default": "portrait"
         },
+        "fitMode": {
+          "type": "string",
+          "enum": [
+            "pad",
+            "cover",
+            "blur_pad"
+          ],
+          "description": "Aspect-ratio framing mode: pad (letterbox), cover (center crop), or blur_pad (blurred ambient fill, default for iOS Header & Search Results)."
+        },
         "width": {
           "type": "integer",
           "description": "Explicit output video width in pixels"
@@ -647,6 +708,11 @@
               "duration": { "type": "number" },
               "posterRequired": { "type": "boolean" },
               "orientation": { "type": "string", "enum": ["portrait", "landscape"] },
+              "fitMode": {
+                "type": "string",
+                "enum": ["pad", "cover", "blur_pad"],
+                "description": "Aspect-ratio framing mode: pad (letterbox), cover (center crop), or blur_pad (blurred ambient fill, default for iOS Header & Search Results)."
+              },
               "width": { "type": "integer" },
               "height": { "type": "integer" },
               "audio": {
@@ -683,6 +749,18 @@
             "screenshot": {
               "type": "string",
               "description": "Relative path to the product capture for this locale"
+            },
+            "auxiliaryScreenshot": {
+              "type": "string"
+            },
+            "badges": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              }
             },
             "inheritDefault": {
               "type": "boolean",
@@ -942,6 +1020,9 @@
         "ipad_12_9",
         "ipad_12_9_landscape",
         "app_clip_header",
+        "ios_product_page_header",
+        "ios_search_results",
+        "ios_header_search_universal",
         "mac_16_10",
         "watch_ultra",
         "google_play_phone",

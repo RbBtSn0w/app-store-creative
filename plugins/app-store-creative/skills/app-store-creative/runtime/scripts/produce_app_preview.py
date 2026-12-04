@@ -18,6 +18,9 @@ def build_command(contract: dict, output: Path, tools=None) -> list[str]:
     if not isinstance(segments, list) or not segments: raise ValueError("contract requires non-empty segments")
     width = int(contract["width"]); height = int(contract["height"]); fps = float(contract["fps"]); duration = float(contract["duration"])
     if not all(math.isfinite(v) and v > 0 for v in (width, height, fps, duration)): raise ValueError("width, height, fps, and duration must be positive")
+    fit_mode = str(contract.get("fit_mode") or "pad").strip().lower()
+    if fit_mode not in ("pad", "cover", "blur_pad"):
+        raise ValueError(f"Unsupported fit_mode '{fit_mode}'; choose pad, cover, or blur_pad")
     end_card = contract.get("end_card")
     for segment in segments:
         start = float(segment.get("start", 0)); length = float(segment["duration"])
@@ -45,7 +48,20 @@ def build_command(contract: dict, output: Path, tools=None) -> list[str]:
     for i, segment in enumerate(segments):
         segment_duration = float(segment.get("duration", duration))
         start = float(segment.get("start", 0))
-        filters.append(f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps},trim=start={start}:duration={segment_duration},setpts=PTS-STARTPTS[v{i}]")
+        if fit_mode == "cover":
+            filters.append(
+                f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},setsar=1,fps={fps},trim=start={start}:duration={segment_duration},setpts=PTS-STARTPTS[v{i}]"
+            )
+        elif fit_mode == "blur_pad":
+            filters.append(
+                f"[{i}:v:0]fps={fps},trim=start={start}:duration={segment_duration},setpts=PTS-STARTPTS,split=2[bg{i}_raw][fg{i}_raw];"
+                f"[bg{i}_raw]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,gblur=sigma=32,eq=brightness=-0.12:saturation=1.15[bg{i}];"
+                f"[fg{i}_raw]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1[fg{i}];"
+                f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,setsar=1[v{i}]"
+            )
+        else:
+            filters.append(f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps},trim=start={start}:duration={segment_duration},setpts=PTS-STARTPTS[v{i}]")
         if not contract.get("audio_source"):
             if segment.get("has_audio", True):
                 filters.append(f"[{i}:a:0]atrim=start={start}:duration={segment_duration},asetpts=PTS-STARTPTS,aformat=channel_layouts=stereo:sample_rates=48000[a{i}]")

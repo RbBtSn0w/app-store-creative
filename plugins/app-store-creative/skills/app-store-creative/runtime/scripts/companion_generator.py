@@ -327,10 +327,86 @@ def generate_companion(
             "img": img_url,
         })
 
+    import asc_display_types
     spec = export_engine.TARGET_SPECS.get(chosen_target, export_engine.TARGET_SPECS["iphone_6_9"])
     spec_w, spec_h = spec["width"], spec["height"]
     is_landscape = spec_w > spec_h
     stage_max_height = "max-h-[280px]" if is_landscape else "max-h-[380px]"
+    safe_area = asc_display_types.CREATIVE_SAFE_AREAS.get(chosen_target)
+    safe_area_overlay = ""
+    crop_controls_html = ""
+    crop_presets = {}
+    if safe_area:
+        cw = float(safe_area["canvas_width"])
+        ch = float(safe_area["canvas_height"])
+        sw = float(safe_area["width"])
+        sh = float(safe_area["height"])
+        sl = float(safe_area["x"])
+        st = float(safe_area["y"])
+        left_pct = sl / cw * 100.0
+        top_pct = st / ch * 100.0
+        width_pct = sw / cw * 100.0
+        height_pct = sh / ch * 100.0
+        safe_area_overlay = (
+            f'<div data-safe-area="true" style="position:absolute;left:{left_pct:.2f}%;top:{top_pct:.2f}%;'
+            f'width:{width_pct:.2f}%;height:{height_pct:.2f}%;'
+            f'border:1px dashed rgba(103,232,249,0.7);border-radius:10px;pointer-events:none;z-index:25;">'
+            f'<span style="position:absolute;top:-18px;left:0;font-size:10px;font-family:monospace;'
+            f'color:#a5f3fc;background:rgba(8,51,68,0.9);padding:1px 6px;border-radius:4px;'
+            f'border:1px solid rgba(34,211,238,0.4);white-space:nowrap;">Art Safe Area · All Orientations</span>'
+            f'</div>'
+            f'<div id="crop-preview-overlay" style="position:absolute;inset:0;pointer-events:none;z-index:24;display:none;">'
+            f'<div id="crop-mask-top" style="position:absolute;left:0;right:0;top:0;background:rgba(0,0,0,0.55);"></div>'
+            f'<div id="crop-mask-bottom" style="position:absolute;left:0;right:0;background:rgba(0,0,0,0.55);"></div>'
+            f'<div id="crop-mask-left" style="position:absolute;background:rgba(0,0,0,0.55);"></div>'
+            f'<div id="crop-mask-right" style="position:absolute;background:rgba(0,0,0,0.55);"></div>'
+            f'<div id="crop-preview-box" style="position:absolute;border:2px dashed rgba(252,211,77,0.85);border-radius:10px;">'
+            f'<span id="crop-preview-label" style="position:absolute;bottom:6px;right:6px;font-size:10px;font-family:monospace;'
+            f'color:#fde68a;background:rgba(69,26,3,0.9);padding:1px 6px;border-radius:4px;'
+            f'border:1px solid rgba(251,191,36,0.4);white-space:nowrap;"></span>'
+            f'</div></div>'
+        )
+        cx = sl + sw / 2.0
+        cy = st + sh / 2.0
+        for mode, label in (
+            ("iphone_portrait", "iPhone Portrait Crop"),
+            ("iphone_landscape", "iPhone Landscape Crop"),
+            ("ipad", "iPad Crop"),
+        ):
+            if mode == "iphone_portrait":
+                if chosen_target == "ios_product_page_header":
+                    bh = ch
+                    bw = min(cw, max(sw * 1.12, ch * 1.35))
+                else:
+                    bh = min(ch, max(sh * 1.25, sw / 1.15))
+                    bw = min(cw, max(sw * 1.15, bh * 1.15))
+            elif mode == "iphone_landscape":
+                bw = cw
+                bh = min(ch, max(sh * 1.22, cw / 2.35))
+            else:
+                bh = min(ch, max(sh * 1.35, ch * 0.88))
+                bw = min(cw, max(sw * 1.25, bh * 1.5))
+            bw = min(cw, max(sw, round(bw)))
+            bh = min(ch, max(sh, round(bh)))
+            bl = max(0.0, min(cw - bw, round(cx - bw / 2.0)))
+            bt = max(0.0, min(ch - bh, round(cy - bh / 2.0)))
+            crop_presets[mode] = {
+                "label": label,
+                "left": round(bl / cw * 100.0, 3),
+                "top": round(bt / ch * 100.0, 3),
+                "width": round(bw / cw * 100.0, 3),
+                "height": round(bh / ch * 100.0, 3),
+            }
+        crop_controls_html = (
+            '<div id="crop-preview-controls" class="flex flex-wrap items-center gap-1.5 mb-3 text-xs">'
+            '<span class="text-white/50 font-mono text-[10px] uppercase mr-1">Crop Preview:</span>'
+            '<button type="button" data-crop-mode="none" onclick="setCropPreview(\'none\')" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-medium">Safe Area</button>'
+            '<button type="button" data-crop-mode="iphone_portrait" onclick="setCropPreview(\'iphone_portrait\')" class="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:text-white">iPhone Portrait</button>'
+            '<button type="button" data-crop-mode="iphone_landscape" onclick="setCropPreview(\'iphone_landscape\')" class="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:text-white">iPhone Landscape</button>'
+            '<button type="button" data-crop-mode="ipad" onclick="setCropPreview(\'ipad\')" class="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:text-white">iPad</button>'
+            '</div>'
+        )
+    crop_presets_json = json.dumps(crop_presets, ensure_ascii=False)
 
     out_file = (output_path if output_path and Path(output_path).is_absolute() else repo / (output_path or ".creative/companion.html")).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -381,12 +457,14 @@ def generate_companion(
 
       <!-- LEFT: Canvas Stage (7 cols) -->
       <div class="lg:col-span-7">
+        {crop_controls_html}
         <div id="canvas-card" class="relative w-full rounded-2xl overflow-hidden shadow-2xl border border-white/20 select-none flex flex-col justify-between p-6 transition-all duration-500"
              style="aspect-ratio: {spec_w} / {spec_h}; background: radial-gradient(circle at 75% 20%, rgba(99, 102, 241, 0.25), transparent 45%), radial-gradient(circle at 20% 80%, rgba(217, 70, 239, 0.25), transparent 50%), linear-gradient(145deg, #0A0E1A 0%, #1E1B4B 50%, #311042 100%);">
           
           <!-- Liquid Glass Ambient Blurs -->
           <div class="absolute -top-16 -right-16 w-80 h-80 rounded-full bg-indigo-500/15 blur-3xl pointer-events-none"></div>
           <div class="absolute -bottom-20 -left-20 w-96 h-96 rounded-full bg-fuchsia-500/15 blur-3xl pointer-events-none"></div>
+          {safe_area_overlay}
 
           <!-- Hotkey / Status pill -->
           <div id="floating-badge" class="floating-badge absolute top-5 right-5 z-20 px-3 py-1.5 rounded-xl dark-glass-surface flex items-center gap-1.5 text-xs font-bold text-white shadow-xl">
@@ -533,6 +611,7 @@ def generate_companion(
     const target = "{chosen_target}";
     const locale = "{chosen_locale}";
     const cards = {cards_json};
+    const cropPresets = {crop_presets_json};
     let currentIdx = 0;
     const critiqueDirectivesByCard = {{}};
 
@@ -824,6 +903,45 @@ def generate_companion(
         selectCard((currentIdx - 1 + cards.length) % cards.length);
       }}
     }});
+
+    function setCropPreview(mode) {{
+      const overlay = document.getElementById('crop-preview-overlay');
+      if (!overlay) return;
+      document.querySelectorAll('#crop-preview-controls button').forEach(btn => {{
+        const active = btn.getAttribute('data-crop-mode') === mode;
+        btn.className = active
+          ? 'px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-medium'
+          : 'px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-white/70 hover:text-white';
+      }});
+      const preset = cropPresets[mode];
+      if (!preset) {{
+        overlay.style.display = 'none';
+        return;
+      }}
+      overlay.style.display = 'block';
+      const rightEdge = preset.left + preset.width;
+      const bottomEdge = preset.top + preset.height;
+      document.getElementById('crop-mask-top').style.height = preset.top + '%';
+      const mBottom = document.getElementById('crop-mask-bottom');
+      mBottom.style.top = bottomEdge + '%';
+      mBottom.style.height = Math.max(0, 100 - bottomEdge) + '%';
+      const mLeft = document.getElementById('crop-mask-left');
+      mLeft.style.left = '0%';
+      mLeft.style.top = preset.top + '%';
+      mLeft.style.width = preset.left + '%';
+      mLeft.style.height = preset.height + '%';
+      const mRight = document.getElementById('crop-mask-right');
+      mRight.style.left = rightEdge + '%';
+      mRight.style.top = preset.top + '%';
+      mRight.style.width = Math.max(0, 100 - rightEdge) + '%';
+      mRight.style.height = preset.height + '%';
+      const box = document.getElementById('crop-preview-box');
+      box.style.left = preset.left + '%';
+      box.style.top = preset.top + '%';
+      box.style.width = preset.width + '%';
+      box.style.height = preset.height + '%';
+      document.getElementById('crop-preview-label').innerText = preset.label;
+    }}
 
     // Init
     selectCard(0);

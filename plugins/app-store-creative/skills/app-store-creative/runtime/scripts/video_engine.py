@@ -273,6 +273,8 @@ def produce_preview_from_config(
         fps = float(p_cfg.get("fps", 30))
         width = int(entry["width"])
         height = int(entry["height"])
+        default_fit = "blur_pad" if entry.get("target") in asc_display_types.IOS_CREATIVE_ASSET_TARGETS else "pad"
+        fit_mode = p_cfg.get("fitMode") or p_cfg.get("fit_mode") or default_fit
 
         target_out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -289,6 +291,8 @@ def produce_preview_from_config(
                 }
             ],
         }
+        if fit_mode != "pad" or "fitMode" in p_cfg or "fit_mode" in p_cfg:
+            contract["fit_mode"] = fit_mode
         if audio_src_path:
             contract["audio_source"] = str(audio_src_path)
 

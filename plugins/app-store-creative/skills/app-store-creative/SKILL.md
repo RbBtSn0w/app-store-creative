@@ -152,3 +152,14 @@ For a timed iOS experience use the [In-App Events workflow](references/in-app-ev
 - **Landscape iPhone/iPad & App Clip targets**: Supported targets include `iphone_6_9_landscape` (2868x1320 @ 3x), `iphone_6_7_landscape` (2796x1290 @ 3x), `iphone_6_5_landscape` (2688x1242 @ 3x), `iphone_5_5_landscape` (2208x1242 @ 3x), `ipad_13_landscape` (2752x2064 @ 4x), `ipad_12_9_landscape` (2732x2048 @ 4x), and `app_clip_header` (1800x1200, 3:2, RGB without alpha) with `landscape_hero`, `landscape_left`, `landscape_right`, and `app_clip_banner` layouts.
 - **iPhone Duo (mandatory from April 2027 for iOS 27.1+ SDK builds)**: All 4 official `APP_IPHONE_DUO` sizes are supported at exact 3.0x scaling: `iphone_duo_outer` (1398x2034), `iphone_duo_outer_landscape` (2034x1398), `iphone_duo_inner` (2007x2853), and `iphone_duo_inner_landscape` (2853x2007). Outer and inner targets share the `IPHONE_DUO` slot (max 10 screenshots per locale).
 - **Per-target App Preview matrix**: Configure `previewVideo.targets.<target>` (or `localizations.<locale>.previewVideo.targets.<target>`) to emit `{locale}/{target}/preview/app_preview.mp4` using official Apple preview dimensions per device family.
+
+## iOS Header & Search Results Creative Assets (iOS-Only)
+
+App Store Connect supports dedicated `CREATIVE_ASSETS` placements (`PRODUCT_PAGE_HEADER_ASSET` and `APP_STORE_SEARCH_RESULTS_ASSET`) exclusively for iOS (`DEFAULT_PROFILE`, `maxCount=1` per placement per localization):
+
+- **Targets**:
+  - `ios_product_page_header`: `3840x1646` (21:9, `1920x823 @ 2x`), Art Safe Area `(x:1097, y:493, w:1646, h:661)`. Supports opaque PNG or 5–30s 30/60fps muted/optional-audio H.264 MP4.
+  - `ios_search_results`: `3840x2560` default (3:2, `960x640 @ 4x`; validator accepts `1920x1280`–`3840x2560`), Art Safe Area `(x:836, y:765, w:2168, h:1030)`. Supports opaque PNG/JPG or 5–30s 30/60fps permanently-muted H.264 MP4.
+  - `ios_header_search_universal`: `5244x2950` (16:9, `2622x1475 @ 2x`), Art Safe Area `(x:1921, y:660, w:1402, h:962)`. Static opaque PNG only (populates both placements; cannot be combined with dedicated header/search targets).
+- **Explicit Single-Card Binding**: Cards targeting Header/Search placements MUST declare `card.targets` explicitly (`maxCount=1` per target); unscoped screenshot deck cards never spill over into Header/Search targets.
+- **Compliance Pre-Check**: Header and Search copy is automatically linted in Studio and `validator.py` against prohibited pricing/discounts, external URLs, competing platform names, and unverified store ranking claims (4+ age suitability).

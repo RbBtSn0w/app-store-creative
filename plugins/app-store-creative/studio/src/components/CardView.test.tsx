@@ -153,6 +153,103 @@ describe('landscape, iPhone Duo, and App Clip card layouts', () => {
     expect(watchMarkup).toContain('width:205px;height:251px');
     expect(watchMarkup).toContain('data-device-family="watch_ultra"');
   });
+
+  it('renders Art Safe Area guide in interactive Studio and hides overlay chrome during export', () => {
+    const interactiveHeader = renderToStaticMarkup(
+      <CardView card={{ id: 'header', headline: 'Your Workspace Reimagined', screenshot: '/ui.png' }}
+        index={0} target="ios_product_page_header" theme={{ background: { type: 'solid', colors: ['#0F172A'] } }} />
+    );
+    expect(interactiveHeader).toContain('width:1920px;height:823px');
+    expect(interactiveHeader).toContain('data-safe-area="true"');
+    expect(interactiveHeader).toContain('Art Safe Area');
+    expect(interactiveHeader).toContain('data-device-family="creative_header"');
+
+    const exportHeader = renderToStaticMarkup(
+      <CardView card={{ id: 'header', headline: 'Your Workspace Reimagined', screenshot: '/ui.png' }}
+        index={0} target="ios_product_page_header" theme={{ background: { type: 'solid', colors: ['#0F172A'] } }} isExport />
+    );
+    expect(exportHeader).toContain('width:1920px;height:823px');
+    expect(exportHeader).not.toContain('Art Safe Area');
+
+    const exportSearch = renderToStaticMarkup(
+      <CardView card={{ id: 'search', headline: 'Instant AI Search', screenshot: '/search.png' }}
+        index={0} target="ios_search_results" theme={{ background: { type: 'solid', colors: ['#0F172A'] } }} isExport />
+    );
+    expect(exportSearch).toContain('width:960px;height:640px');
+    expect(exportSearch).toContain('data-device-family="creative_search"');
+  });
+
+  it('renders ambient backdrop, image scrim, CJK keep-all wrapping, and non-export crop preview overlays', () => {
+    const ambient = renderToStaticMarkup(
+      <CardView card={{ id: 'header', headline: '按下字母，遇见动物伙伴', subheadline: '真实发音陪孩子边玩边学', screenshot: '/ui.png' }}
+        index={0} target="ios_header_search_universal"
+        theme={{ background: { type: 'gradient', colors: ['#0A0E1A', '#311042'] } }}
+        cropPreview="iphone_portrait" />
+    );
+    expect(ambient).toContain('data-creative-backdrop="ambient"');
+    expect(ambient).toContain('data-crop-preview="iphone_portrait"');
+    expect(ambient).toContain('word-break:keep-all');
+    expect(ambient).toContain('overflow-wrap:break-word');
+
+    const exported = renderToStaticMarkup(
+      <CardView card={{ id: 'header', headline: 'Hero Header', screenshot: '/ui.png', customBackground: { type: 'image', imageUrl: '/art.png' } }}
+        index={0} target="ios_product_page_header"
+        theme={{ background: { type: 'solid', colors: ['#000000'] } }}
+        cropPreview="iphone_portrait"
+        isExport />
+    );
+    expect(exported).toContain('data-creative-backdrop="image-scrim"');
+    expect(exported).not.toContain('data-crop-preview');
+  });
+
+  it('renders creative badges, left-flank auxiliary art, expands hero area beyond Safe Area, and omits neon purple orbs', () => {
+    const markup = renderToStaticMarkup(
+      <CardView
+        card={{
+          id: 'editorial-header',
+          headline: 'Every Key Brings a Friend',
+          subheadline: 'Bilingual phonics',
+          screenshot: '/hero.png',
+          auxiliaryScreenshot: '/picnic.png',
+          badges: ['26 Animal Friends', 'No Ads · Local-First'],
+        }}
+        index={0}
+        target="ios_product_page_header"
+        theme={{ background: { type: 'gradient', colors: ['#09222B', '#2B6E4F'] } }}
+        isExport
+      />
+    );
+    expect(markup).toContain('data-creative-badge="true"');
+    expect(markup).toContain('26 Animal Friends');
+    expect(markup).toContain('No Ads · Local-First');
+    expect(markup).toContain('data-auxiliary-art="true"');
+    expect(markup).toContain('/picnic.png');
+    expect(markup).not.toContain('bg-indigo-500/20');
+    expect(markup).not.toContain('bg-purple-500/20');
+    // Copy sits on left half of Safe Area (548.5px), hero showcase starts clear of copy and spans right Auxiliary Area (976px + ~900px)
+    expect(markup).toContain('left:548.5px');
+    expect(markup).toContain('left:975.5px');
+    expect(markup).toContain('width:900.5px');
+  });
+
+  it('omits ambient screenshot backdrop when creative card layout is pure_text', () => {
+    const pureTextCreative = renderToStaticMarkup(
+      <CardView
+        card={{
+          id: 'pure-text-header',
+          headline: 'Text-only Header',
+          layout: 'pure_text',
+          screenshot: '/stale-capture.png',
+        }}
+        index={0}
+        target="ios_product_page_header"
+        theme={{ background: { type: 'gradient', colors: ['#09222B', '#2B6E4F'] } }}
+        isExport
+      />
+    );
+    expect(pureTextCreative).not.toContain('data-creative-backdrop="ambient"');
+    expect(pureTextCreative).not.toContain('/stale-capture.png');
+  });
 });
 
 
