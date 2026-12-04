@@ -482,6 +482,11 @@ def compile_ppo_handoff(
                             if global_preview_allowed:
                                 vid_candidates.append(media_root / 'preview' / 'app_preview.mp4')
                     vid_file = next((cand for cand in vid_candidates if cand.is_file()), None)
+                    if vid_file is not None and policy:
+                        raise ValueError(
+                            'Measured PPO policies currently support static screenshots only; '
+                            'remove creative preview videos from measured Header/Search deliveries'
+                        )
                     png_files = sorted(c_dir.glob('*.png')) if c_dir.is_dir() else []
                     has_vid = vid_file is not None
                     chosen_file = vid_file if has_vid else (png_files[0] if png_files else c_dir / '<CREATIVE_ASSET.png>')

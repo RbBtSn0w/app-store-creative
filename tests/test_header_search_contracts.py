@@ -573,6 +573,68 @@ class TestHeaderAndSearchContracts(unittest.TestCase):
             self.assertIn("--locale en-US", cmds_glob)
             self.assertNotIn("--locale fr-FR", cmds_glob)
 
+    def test_measured_ppo_policy_rejects_creative_preview_video(self):
+        import ppo_assessment
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir)
+            base_cfg = {
+                "project": {
+                    "id": "demo-app",
+                    "name": "Demo App",
+                    "bundleId": "com.example.demo",
+                    "locales": ["en-US", "fr-FR"],
+                },
+                "targets": ["ios_product_page_header"],
+                "publishing": {"platform": "IOS", "appId": "123456789", "version": "1.0", "versionId": "v1"},
+                "cards": [
+                    {"id": "00-header", "headline": "Hero", "targets": ["ios_product_page_header"]},
+                ],
+                "previewVideo": {"enabled": True, "source": "captures/loop.mp4", "locales": ["en-US"]},
+                "experiments": {
+                    "header_measured": {
+                        "name": "Header Measured CRO",
+                        "trafficProportion": 25,
+                        "hypothesis": "Static artwork test",
+                        "policy": {
+                            "locales": ["en-US"],
+                            "targets": ["ios_product_page_header"],
+                            "testedChange": "Headline color",
+                            "minRelativeLiftPct": 5,
+                            "durationEstimateDays": 14,
+                            "estimateSource": "historical",
+                        },
+                        "control": {"cardOrder": ["00-header"]},
+                        "treatments": {"t1": {"name": "Warm", "cardOrder": ["00-header"]}},
+                    }
+                },
+            }
+            # 1) Enabled previewVideo on measured locale/target fails preflight & parse_experiments
+            with self.assertRaisesRegex(ValueError, "static screenshots only"):
+                ppo_assessment.preflight(base_cfg, base_cfg["experiments"]["header_measured"])
+
+            # 2) Measured policy scoped to excluded fr-FR locale passes preflight
+            fr_cfg = json.loads(json.dumps(base_cfg))
+            fr_cfg["experiments"]["header_measured"]["policy"]["locales"] = ["fr-FR"]
+            self.assertEqual(
+                ppo_assessment.preflight(fr_cfg, fr_cfg["experiments"]["header_measured"])["status"],
+                "ready",
+            )
+
+            # 3) On-disk creative preview video in a measured non-reorder delivery is rejected during handoff compilation
+            no_pv_cfg = json.loads(json.dumps(base_cfg))
+            no_pv_cfg.pop("previewVideo")
+            no_pv_cfg["experiments"]["header_measured"]["treatments"]["t1"] = {
+                "name": "Warm",
+                "theme": {"headlineColor": "#FFFFFF"},
+            }
+            treat_media = repo / "creative-releases" / "demo-app" / "IOS" / "1.0" / "del_vid" / "media"
+            (treat_media / "en-US" / "ios_product_page_header" / "preview").mkdir(parents=True)
+            (treat_media / "en-US" / "ios_product_page_header" / "00-header.png").write_bytes(_make_rgb_png(3840, 1646))
+            (treat_media / "en-US" / "ios_product_page_header" / "preview" / "app_preview.mp4").write_bytes(b"mp4")
+            with self.assertRaisesRegex(ValueError, "static screenshots only"):
+                ppo_experiment.compile_ppo_handoff(repo, no_pv_cfg, "header_measured", "del_base", {"t1": "del_vid"})
+
 
 if __name__ == "__main__":
     unittest.main()

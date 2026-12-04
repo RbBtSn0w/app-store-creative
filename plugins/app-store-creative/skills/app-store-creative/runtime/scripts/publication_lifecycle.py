@@ -619,7 +619,19 @@ class PublicationOperations:
                           if f.get('path') not in ('manifest.json', 'receipt.json')]
 
         if manifest_file.exists() and receipt_file.exists():
-            if manifest_file.is_symlink() or digest(manifest_file) != expected_manifest_sha:
+            if manifest_file.is_symlink():
+                raise ValueError('Existing local delivery manifest differs from sealed delivery')
+            manifest_matches = digest(manifest_file) == expected_manifest_sha
+            if not manifest_matches:
+                try:
+                    existing_manifest = json.loads(manifest_file.read_text(encoding='utf-8'))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    existing_manifest = None
+                manifest_matches = (
+                    isinstance(existing_manifest, dict)
+                    and hashlib.sha256(canonical(existing_manifest)).hexdigest() == expected_manifest_sha
+                )
+            if not manifest_matches:
                 raise ValueError('Existing local delivery manifest differs from sealed delivery')
             if receipt_file.is_symlink():
                 raise ValueError('Existing local delivery receipt is invalid')

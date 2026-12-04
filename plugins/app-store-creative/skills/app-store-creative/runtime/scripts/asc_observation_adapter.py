@@ -477,13 +477,8 @@ def creative_asset_facts(
     expected_media_type = 'appAssetLibraryVideos' if expected_role == 'preview' else 'appAssetLibraryImages'
     media_rel_key = 'video' if expected_role == 'preview' else 'image'
 
-    matched_media = None
-    matched_loc_id = None
-    seen_placement_ids = set()
-    matched_media_keys = set()
-    matched_placement_types = []
-    direct_placement_matches = 0
-    matches = 0
+    placement_rows = []
+    direct_media_rows = []
     for resource in items:
         if not isinstance(resource, dict):
             raise ValueError('Invalid ASC Asset Library resource')
@@ -494,15 +489,52 @@ def creative_asset_facts(
                 raise ValueError('Invalid ASC placement relationships')
             media_rel = (rels.get(media_rel_key) or {}).get('data') or {}
             media_id = media_rel.get('id') if isinstance(media_rel, dict) else None
-            if resource.get('id') != remote_id and media_id != remote_id:
-                continue
+            placement_rows.append((resource, rels, media_id))
+        elif rtype == expected_media_type and resource.get('id') == remote_id:
+            direct_media_rows.append(resource)
+
+    seed_placements = [
+        row for row in placement_rows
+        if row[0].get('id') == remote_id or row[2] == remote_id
+    ]
+    if (direct_media_rows and seed_placements) or len(direct_media_rows) > 1:
+        raise ValueError('Duplicate ASC remote creative placement identity')
+    if not direct_media_rows and not seed_placements:
+        if not loc_fields:
+            raise ValueError('ASC creative placement response must identify its localization')
+        return {'upload': {'found': False}}
+
+    if direct_media_rows:
+        if not loc_fields:
+            raise ValueError('ASC creative placement response must identify its localization')
+        matched_media = direct_media_rows[0]
+    else:
+        matched_placements = list(seed_placements)
+        if (
+            expected_placements is not None
+            and len(set(expected_placements)) > 1
+            and any(row[0].get('id') == remote_id for row in seed_placements)
+        ):
+            seed_media_ids = {row[2] for row in seed_placements if row[2]}
+            if len(seed_media_ids) == 1:
+                resolved_media_id = next(iter(seed_media_ids))
+                matched_placements = [
+                    row for row in placement_rows
+                    if row[0].get('id') == remote_id or row[2] == resolved_media_id
+                ]
+
+        matched_media = None
+        matched_loc_id = None
+        seen_placement_ids = set()
+        matched_media_keys = set()
+        matched_placement_types = []
+        for resource, rels, media_id in matched_placements:
+            rtype = resource.get('type')
             placement_id = resource.get('id')
             if placement_id is not None:
                 if placement_id in seen_placement_ids:
                     raise ValueError('Duplicate ASC remote creative placement identity')
                 seen_placement_ids.add(placement_id)
-            if placement_id == remote_id:
-                direct_placement_matches += 1
             if expected_cpp_localization and any(
                 (rels.get(foreign) or {}).get('data')
                 for foreign in ('appStoreVersionLocalization', 'appStoreVersionExperimentTreatmentLocalization')
@@ -528,7 +560,6 @@ def creative_asset_facts(
                 if matched_loc_id is not None and row_loc_id != matched_loc_id:
                     raise ValueError('ASC response localization differs from the requested scope')
                 matched_loc_id = row_loc_id
-            matches += 1
             if media_id and (expected_media_type, media_id) in included_by_key:
                 candidate_media = included_by_key[(expected_media_type, media_id)]
                 matched_media_keys.add((expected_media_type, media_id))
@@ -536,41 +567,27 @@ def creative_asset_facts(
                 candidate_media = resource
                 matched_media_keys.add((rtype, media_id or placement_id))
             matched_media = candidate_media
-        elif rtype == expected_media_type:
-            if resource.get('id') != remote_id:
-                continue
-            matches += 1
-            matched_media = resource
-            matched_media_keys.add((rtype, remote_id))
 
-    if matches > 1:
-        shared_universal_media = (
-            direct_placement_matches == 0
-            and expected_placements is not None
-            and len(set(expected_placements)) > 1
-            and len(matched_media_keys) == 1
-            and None not in matched_placement_types
-            and len(matched_placement_types) == matches
-            and len(matched_placement_types) == len(set(matched_placement_types))
-        )
-        if not shared_universal_media:
-            raise ValueError('Duplicate ASC remote creative placement identity')
-    if matches == 0:
-        if not loc_fields:
+        if len(matched_placements) > 1:
+            shared_universal_media = (
+                expected_placements is not None
+                and len(set(expected_placements)) > 1
+                and len(matched_media_keys) == 1
+                and None not in matched_placement_types
+                and len(matched_placement_types) == len(set(matched_placement_types))
+            )
+            if not shared_universal_media:
+                raise ValueError('Duplicate ASC remote creative placement identity')
+        if matched_loc_id is not None and matched_loc_id != localization_id:
+            raise ValueError('ASC response localization differs from the requested scope')
+        if not loc_fields and matched_loc_id is None:
             raise ValueError('ASC creative placement response must identify its localization')
-        return {'upload': {'found': False}}
-    if matched_loc_id is not None and matched_loc_id != localization_id:
-        raise ValueError('ASC response localization differs from the requested scope')
-    if not loc_fields and matched_loc_id is None:
-        raise ValueError('ASC creative placement response must identify its localization')
-    if (
-        isinstance(data, list)
-        and expected_placements is not None
-        and len(set(expected_placements)) > 1
-        and len(matched_placement_types) == matches
-        and not set(expected_placements).issubset(set(matched_placement_types))
-    ):
-        return {'upload': {'found': False}}
+        if (
+            expected_placements is not None
+            and len(set(expected_placements)) > 1
+            and not set(expected_placements).issubset(set(matched_placement_types))
+        ):
+            return {'upload': {'found': False}}
 
     attributes = matched_media.get('attributes') if isinstance(matched_media, dict) else None
     if not isinstance(attributes, dict):

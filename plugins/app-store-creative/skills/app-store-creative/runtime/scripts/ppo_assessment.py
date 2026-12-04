@@ -74,7 +74,7 @@ def preflight(config, experiment):
         if (not isinstance(items, list) or not items or any(component(item) not in available for item in items)
                 or len(set(items)) != len(items)):
             raise ValueError(f"policy.{key} must be a nonempty unique subset of the project")
-    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS
+    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS, IOS_CREATIVE_VIDEO_TARGETS
     from export_engine import TARGET_SPECS
     if any(
         item not in TARGET_SPECS
@@ -88,6 +88,29 @@ def preflight(config, experiment):
         raise ValueError(
             "PPO policy cannot combine 'ios_header_search_universal' with dedicated header or search targets"
         )
+    creative_video_targets = [item for item in policy['targets'] if item in IOS_CREATIVE_VIDEO_TARGETS]
+    if creative_video_targets:
+        import video_engine
+        project_locales = list(config.get('project', {}).get('locales') or ['en-US'])
+        for entry in video_engine.resolve_preview_entries(
+            config,
+            targets=config.get('targets', ['iphone_6_9']),
+            locales=policy['locales'],
+        ):
+            entry_target = entry.get('target')
+            if entry_target is None:
+                if len(policy['targets']) != 1 or policy['targets'][0] not in creative_video_targets:
+                    continue
+            elif entry_target not in creative_video_targets:
+                continue
+            if entry.get('mode') == 'global':
+                allowed = entry.get('config', {}).get('locales') or project_locales
+                if not any(loc in policy['locales'] for loc in allowed):
+                    continue
+            raise ValueError(
+                'Measured PPO policies currently support static screenshots only; '
+                'disable previewVideo on measured Header/Search targets or run an unmeasured PPO handoff'
+            )
     if not isinstance(policy.get('testedChange'), str) or not policy['testedChange'].strip():
         raise ValueError('Provide policy.testedChange')
     threshold = policy.get('minRelativeLiftPct')
@@ -160,7 +183,21 @@ def deployed_assets(root, config, handoff, group, *, consolidated_layout=False):
     archived = {row['path'].removeprefix('recipe/inputs/'): row['sha256'] for row in manifest['recipe_inputs']}
     if any(archived.get(name) != sha for name, sha in planned.items()):
         raise ValueError('Sealed inputs differ from the planned screenshot inputs')
+    from asc_display_types import IOS_CREATIVE_VIDEO_TARGETS
+    from publication_lifecycle import _creative_asset_slots
     from studio_contract import cards_for_target
+    measured_video_slots = {
+        (component(locale), component(target))
+        for locale in policy['locales']
+        for target in policy['targets']
+        if target in IOS_CREATIVE_VIDEO_TARGETS
+    }
+    if measured_video_slots:
+        for row in manifest.get('assets', []):
+            if row.get('role') == 'preview' and any(
+                slot in measured_video_slots for slot in _creative_asset_slots(row, reviewed)
+            ):
+                raise ValueError('Measured PPO policies currently support static screenshots only')
     for locale in policy['locales']:
         for target in policy['targets']:
             prefix = f'{component(locale)}/{component(target)}/'

@@ -1168,6 +1168,67 @@ class TestHeaderSearchVideoAndManifest(unittest.TestCase):
         )
         self.assertEqual(incomplete, {"upload": {"found": False}})
 
+        # Single-object placement response missing Search placement must also return found=False
+        single_object_incomplete = asc_observation_adapter.creative_asset_facts(
+            {
+                "data": {
+                    "type": "appAssetLibraryPlacements",
+                    "id": "pl_univ_hdr",
+                    "attributes": {"placementType": "PRODUCT_PAGE_HEADER_ASSET", "state": "ACTIVE"},
+                    "relationships": {
+                        "image": {"data": {"type": "appAssetLibraryImages", "id": "img_univ"}},
+                        "appStoreVersionLocalization": {"data": {"type": "appStoreVersionLocalizations", "id": "loc-1"}},
+                    },
+                },
+                "included": [
+                    {
+                        "type": "appAssetLibraryImages",
+                        "id": "img_univ",
+                        "attributes": {"assetDeliveryState": {"state": "COMPLETE"}, "imageAsset": {"width": 5244, "height": 2950}},
+                    }
+                ],
+            },
+            "loc-1",
+            "pl_univ_hdr",
+            expected_role="screenshot",
+            expected_placements=("PRODUCT_PAGE_HEADER_ASSET", "APP_STORE_SEARCH_RESULTS_ASSET"),
+        )
+        self.assertEqual(single_object_incomplete, {"upload": {"found": False}})
+
+        # Querying by one placement ID when both placements reference the same media ID must succeed
+        by_placement_id = asc_observation_adapter.creative_asset_facts(
+            {
+                "data": [
+                    {
+                        "type": "appAssetLibraryPlacements",
+                        "id": "pl_univ_hdr",
+                        "attributes": {"placementType": "PRODUCT_PAGE_HEADER_ASSET", "state": "ACTIVE"},
+                        "relationships": {"image": {"data": {"type": "appAssetLibraryImages", "id": "img_univ"}}},
+                    },
+                    {
+                        "type": "appAssetLibraryPlacements",
+                        "id": "pl_univ_srch",
+                        "attributes": {"placementType": "APP_STORE_SEARCH_RESULTS_ASSET", "state": "ACTIVE"},
+                        "relationships": {"image": {"data": {"type": "appAssetLibraryImages", "id": "img_univ"}}},
+                    },
+                ],
+                "included": [
+                    {
+                        "type": "appAssetLibraryImages",
+                        "id": "img_univ",
+                        "attributes": {"assetDeliveryState": {"state": "COMPLETE"}, "imageAsset": {"width": 5244, "height": 2950}},
+                    }
+                ],
+                "links": {"self": "https://api.appstoreconnect.apple.com/v1/appStoreVersionLocalizations/loc-1/placements"},
+            },
+            "loc-1",
+            "pl_univ_hdr",
+            expected_role="screenshot",
+            expected_placements=("PRODUCT_PAGE_HEADER_ASSET", "APP_STORE_SEARCH_RESULTS_ASSET"),
+        )
+        self.assertEqual(by_placement_id["upload"]["found"], True)
+        self.assertEqual(by_placement_id["media"], {"image_width": 5244, "image_height": 2950})
+
         # Duplicate direct-media rows with the same ID must still raise duplicate identity
         with self.assertRaisesRegex(ValueError, "Duplicate ASC remote creative placement identity"):
             asc_observation_adapter.creative_asset_facts(
@@ -1288,10 +1349,23 @@ class TestHeaderSearchVideoAndManifest(unittest.TestCase):
             second_export = store.export_publication(plan["id"], write=True)
             self.assertEqual(first_export["local_delivery_path"], second_export["local_delivery_path"])
 
+            # Equivalent legacy indented JSON manifest must also be accepted on reuse when media hashes match
+            local_manifest_path = Path(first_export["local_delivery_path"]) / "manifest.json"
+            parsed_manifest = json.loads(local_manifest_path.read_text(encoding="utf-8"))
+            local_manifest_path.write_text(json.dumps(parsed_manifest, indent=2), encoding="utf-8")
+            legacy_reuse = store.export_publication(plan["id"], write=True)
+            self.assertEqual(legacy_reuse["local_delivery_path"], first_export["local_delivery_path"])
+
             # Tampering with copied creative file in local_delivery must fail hash verification on export
             copied_png = Path(first_export["local_delivery_path"]) / "media" / "en-US" / "ios_product_page_header" / "00-header.png"
             copied_png.write_bytes(b"corrupted-png-bytes")
             with self.assertRaisesRegex(ValueError, "Existing local delivery file missing or corrupted"):
+                store.export_publication(plan["id"], write=True)
+
+            # Tampering with local_delivery manifest content must also fail
+            parsed_manifest["revision_id"] = "tampered-rev"
+            local_manifest_path.write_text(json.dumps(parsed_manifest, indent=2), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Existing local delivery manifest differs"):
                 store.export_publication(plan["id"], write=True)
 
 
