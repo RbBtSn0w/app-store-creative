@@ -967,14 +967,13 @@ class PublicationOperations:
                     or (plan.get('retrieval_proof') or {}).get('media_mode')
                 )
                 if media_mode == 'local':
+                    delivery = self._read('deliveries', plan['delivery_id'])
+                    pkg = self.delivery_path(delivery)
+                    mf = json.loads((pkg / 'manifest.json').read_text())
                     local_dir = self.paths.publications / publication_id / 'local_delivery'
                     if not (local_dir / 'manifest.json').exists():
-                        delivery = self._read('deliveries', plan['delivery_id'])
-                        pkg = self.delivery_path(delivery)
-                        mf = json.loads((pkg / 'manifest.json').read_text())
                         self._generate_local_delivery(publication_id, plan['delivery_id'], plan['target'], mf, pkg)
                     result['local_delivery_path'] = str(local_dir)
-                if media_mode == 'local':
                     creative_mf = compile_creative_asset_manifest(
                         mf, json.loads((pkg / 'recipe/config.json').read_text()), prefix='local_delivery/'
                     )
