@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardsForTarget, defaultCardLayout, resolveCard, updateVariant } from './project';
+import { cardsForTarget, creativeTargetConflict, defaultCardLayout, resolveCard, toggleCreativeTarget, updateVariant } from './project';
 import { publishingPlatformForTarget, targetPlatform, type CreativeConfig } from './types';
 
 const config: CreativeConfig = {
@@ -120,27 +120,35 @@ describe('reviewed target and locale assignments', () => {
     expect(resolved.headline).toBe('Mac Hero Headline');
     expect(resolved.subheadline).toBe('Mac Hero Subheadline');
   });
-  it('selects appropriate defaultCardLayout for landscape, iPhone Duo, Mac, and App Clip targets', () => {
+  it('selects appropriate defaultCardLayout for landscape, iPhone Duo, Mac, App Clip, and Creative targets', () => {
     expect(defaultCardLayout('mac_16_10')).toBe('mac_native_hero');
     expect(defaultCardLayout('app_clip_header')).toBe('app_clip_banner');
+    expect(defaultCardLayout('ios_product_page_header')).toBe('header_billboard');
+    expect(defaultCardLayout('ios_header_search_universal')).toBe('header_billboard');
+    expect(defaultCardLayout('ios_search_results')).toBe('search_showcase');
     expect(defaultCardLayout('iphone_6_9_landscape')).toBe('landscape_hero');
     expect(defaultCardLayout('ipad_13_landscape')).toBe('landscape_hero');
     expect(defaultCardLayout('iphone_duo_inner_landscape')).toBe('landscape_hero');
     expect(defaultCardLayout('iphone_duo_outer')).toBe('phone_bottom');
     expect(defaultCardLayout('iphone_duo_inner')).toBe('phone_bottom');
   });
-  it('filters cards by optional card.targets scoping', () => {
+  it('filters cards by optional card.targets scoping and requires explicit binding for creative placements', () => {
     const scoped: CreativeConfig = {
       ...config,
-      targets: ['iphone_6_9_landscape', 'app_clip_header'],
+      targets: ['iphone_6_9_landscape', 'app_clip_header', 'ios_product_page_header', 'ios_search_results'],
       cards: [
         { id: 'store-1', headline: 'Store 1', targets: ['iphone_6_9_landscape'] },
         { id: 'clip-1', headline: 'Clip 1', targets: ['app_clip_header'] },
+        { id: 'header-1', headline: 'Header Hero', targets: ['ios_product_page_header'] },
         { id: 'shared', headline: 'Shared' },
       ],
     };
     expect(cardsForTarget(scoped, 'iphone_6_9_landscape').map(c => c.id)).toEqual(['store-1', 'shared']);
     expect(cardsForTarget(scoped, 'app_clip_header').map(c => c.id)).toEqual(['clip-1', 'shared']);
+    expect(cardsForTarget(scoped, 'ios_product_page_header').map(c => c.id)).toEqual(['header-1']);
+    expect(cardsForTarget(scoped, 'ios_search_results').map(c => c.id)).toEqual([]);
+    expect(targetPlatform('ios_product_page_header')).toBe('IOS');
+    expect(targetPlatform('ios_search_results')).toBe('IOS');
     expect(targetPlatform('iphone_6_9_landscape')).toBe('IOS');
     expect(targetPlatform('mac_16_10')).toBe('MAC_OS');
     expect(targetPlatform('google_play_phone')).toBe('ANDROID');
@@ -172,6 +180,27 @@ describe('reviewed target and locale assignments', () => {
     expect(publishingPlatformForTarget(singleMap, 'iphone_6_9')).toBe('IOS');
     expect(publishingPlatformForTarget(singleMap, 'mac_16_10')).toBeUndefined();
     expect(publishingPlatformForTarget(config, 'iphone_6_9')).toBeUndefined();
+  });
+
+  it('prevents combining universal and dedicated Header/Search targets', () => {
+    expect(creativeTargetConflict(['ios_product_page_header', 'ios_search_results'])).toBeNull();
+    expect(creativeTargetConflict(['ios_header_search_universal', 'ios_product_page_header'])).toContain('ios_header_search_universal');
+
+    const switchedToUniversal = toggleCreativeTarget(
+      ['iphone_6_9', 'ios_product_page_header', 'ios_search_results'],
+      'ios_header_search_universal',
+      true,
+    );
+    expect(switchedToUniversal.targets).toEqual(['iphone_6_9', 'ios_header_search_universal']);
+    expect(switchedToUniversal.notice).toContain('Universal Header & Search');
+
+    const switchedToDedicated = toggleCreativeTarget(
+      ['iphone_6_9', 'ios_header_search_universal'],
+      'ios_search_results',
+      true,
+    );
+    expect(switchedToDedicated.targets).toEqual(['iphone_6_9', 'ios_search_results']);
+    expect(switchedToDedicated.notice).toContain('ios_search_results');
   });
 });
 

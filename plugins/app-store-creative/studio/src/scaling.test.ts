@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getTargetScalingInfo, TARGET_DIMENSIONS, TargetDevice } from './types';
+import { getCreativeCropBounds, getTargetScalingInfo, IOS_CREATIVE_ASSET_TARGETS, TARGET_DIMENSIONS, TargetDevice } from './types';
 
 describe('CardView layout scaling calculations for targets', () => {
   it('calculates proper 16:10 proportional scale for Mac targets', () => {
@@ -84,5 +84,47 @@ describe('CardView layout scaling calculations for targets', () => {
     expect(appClip).toMatchObject({
       baseCanvasWidth: 600, baseCanvasHeight: 400, exportScale: 3, physicalWidth: 1800, physicalHeight: 1200, isAppClip: true, isLandscape: true,
     });
+
+    const header = getTargetScalingInfo('ios_product_page_header');
+    expect(header).toMatchObject({
+      baseCanvasWidth: 1920, baseCanvasHeight: 823, exportScale: 2, physicalWidth: 3840, physicalHeight: 1646,
+      isCreativePlacement: true, isLandscape: true,
+      safeArea: { left: 548.5, top: 246.5, width: 823, height: 330.5 },
+    });
+
+    const search = getTargetScalingInfo('ios_search_results');
+    expect(search).toMatchObject({
+      baseCanvasWidth: 960, baseCanvasHeight: 640, exportScale: 4, physicalWidth: 3840, physicalHeight: 2560,
+      isCreativePlacement: true, isLandscape: true,
+      safeArea: { left: 209, top: 191.25, width: 542, height: 257.5 },
+    });
+
+    const universal = getTargetScalingInfo('ios_header_search_universal');
+    expect(universal).toMatchObject({
+      baseCanvasWidth: 2622, baseCanvasHeight: 1475, exportScale: 2, physicalWidth: 5244, physicalHeight: 2950,
+      isCreativePlacement: true, isLandscape: true,
+      safeArea: { left: 960.5, top: 330, width: 701, height: 481 },
+    });
+  });
+
+  it('computes crop preview bounds strictly inside canvas and containing the Art Safe Area', () => {
+    expect(getCreativeCropBounds('iphone_6_9', 'iphone_portrait')).toBeUndefined();
+    expect(getCreativeCropBounds('ios_product_page_header', 'none')).toBeUndefined();
+
+    for (const target of IOS_CREATIVE_ASSET_TARGETS) {
+      const info = getTargetScalingInfo(target);
+      const safe = info.safeArea!;
+      for (const preset of ['iphone_portrait', 'iphone_landscape', 'ipad'] as const) {
+        const crop = getCreativeCropBounds(target, preset)!;
+        expect(crop.left).toBeGreaterThanOrEqual(0);
+        expect(crop.top).toBeGreaterThanOrEqual(0);
+        expect(crop.left + crop.width).toBeLessThanOrEqual(info.baseCanvasWidth);
+        expect(crop.top + crop.height).toBeLessThanOrEqual(info.baseCanvasHeight);
+        expect(crop.left).toBeLessThanOrEqual(safe.left);
+        expect(crop.top).toBeLessThanOrEqual(safe.top);
+        expect(crop.left + crop.width).toBeGreaterThanOrEqual(safe.left + safe.width);
+        expect(crop.top + crop.height).toBeGreaterThanOrEqual(safe.top + safe.height);
+      }
+    }
   });
 });

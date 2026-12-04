@@ -14,10 +14,53 @@ import zlib
 
 WRITE_LOCK = threading.RLock()
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
-MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_BYTES = 50 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 VALID_PLATFORMS = ("IOS", "MAC_OS", "TV_OS", "VISION_OS")
 VALID_UPLOAD_METHODS = ("screenshot-sets", "asset-library")
+
+_CREATIVE_PRICE_RE = re.compile(
+    r"(?:[$€£¥]\s*\d+(?:[.,]\d{1,2})?|\b(?:USD|EUR|GBP|CNY|JPY)\s*\d+\b|\b\d{1,2}\s*%\s*off\b|"
+    r"\bfree\s+trial\b|\bhalf\s+price\b|限时免费|半价|立减|\d+(?:\.\d+)?\s*折)",
+    re.IGNORECASE,
+)
+_CREATIVE_URL_RE = re.compile(
+    r"(?:https?://\S+|\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b|\b[A-Za-z0-9-]+\.(?:com|io|app|net|org|co|ai)(?:/\S*)?\b)",
+    re.IGNORECASE,
+)
+_CREATIVE_PLATFORM_RE = re.compile(
+    r"(?:\bAndroid\b|\bGoogle\s+Play\b|\bPlay\s+Store\b|\bWindows\s+PC\b)",
+    re.IGNORECASE,
+)
+_CREATIVE_RANKING_RE = re.compile(
+    r"(?:(?:#\s*1|\bNo\.\s*1)\s+(?:App|in\s+the\s+App\s+Store)\b|\bEditor'?s\s+Choice\b)",
+    re.IGNORECASE,
+)
+
+
+def check_creative_copy_compliance(headline, subheadline=None):
+    """Return App Review compliance violations for Header & Search Results copy."""
+    combined = " ".join(part for part in (headline, subheadline) if isinstance(part, str) and part.strip())
+    if not combined:
+        return []
+    violations = []
+    if _CREATIVE_PRICE_RE.search(combined):
+        violations.append(
+            "Creative asset compliance violation: pricing, discounts, or trial offers are prohibited in Header and Search Results"
+        )
+    if _CREATIVE_URL_RE.search(combined):
+        violations.append(
+            "Creative asset compliance violation: external URLs or web domains are prohibited in Header and Search Results"
+        )
+    if _CREATIVE_PLATFORM_RE.search(combined):
+        violations.append(
+            "Creative asset compliance violation: competing platform references are prohibited in Header and Search Results"
+        )
+    if _CREATIVE_RANKING_RE.search(combined):
+        violations.append(
+            "Creative asset compliance violation: unverified store ranking or editorial award claims are prohibited in Header and Search Results"
+        )
+    return violations
 
 
 def digest(data):
@@ -98,6 +141,9 @@ def _check_preview_video_obj(pv, label, declared_targets, project_locales, *, al
                 raise ValueError(f"{label}.{int_field} must be a positive integer")
     if 'orientation' in pv and pv['orientation'] not in ('portrait', 'landscape'):
         raise ValueError(f"{label}.orientation must be 'portrait' or 'landscape'")
+    fit_mode = pv.get('fitMode', pv.get('fit_mode'))
+    if fit_mode is not None and fit_mode not in ('pad', 'cover', 'blur_pad'):
+        raise ValueError(f"{label}.fitMode must be 'pad', 'cover', or 'blur_pad'")
     for str_field in ('source', 'audioSource', 'audio_source', 'posterFrameTimeCode'):
         if str_field in pv and not isinstance(pv[str_field], str):
             raise ValueError(f"{label}.{str_field} must be text")
@@ -344,6 +390,15 @@ def check_config(config):
     if default not in project_locales:
         raise ValueError('Default language must be declared in project locales')
     declared_targets = config.get('targets', ['iphone_6_9'])
+    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS
+    if 'ios_header_search_universal' in declared_targets and (
+        'ios_product_page_header' in declared_targets or 'ios_search_results' in declared_targets
+    ):
+        raise ValueError(
+            "Universal target 'ios_header_search_universal' already populates both "
+            "PRODUCT_PAGE_HEADER_ASSET and APP_STORE_SEARCH_RESULTS_ASSET; "
+            "do not combine it with dedicated 'ios_product_page_header' or 'ios_search_results' targets"
+        )
     if 'previewVideo' in config:
         _check_preview_video_obj(config['previewVideo'], 'previewVideo', declared_targets, project_locales)
     for locale, loc_cards in config.get('localizations', {}).items():
@@ -373,8 +428,17 @@ def check_config(config):
             check_localizations(variant.get('localizations', {}), f"cards.{card['id']}.variant.localizations")
     if config['cards']:
         for target in declared_targets:
-            if not cards_for_target(config, target):
+            matched_cards = cards_for_target(config, target)
+            if not matched_cards:
+                if target in IOS_CREATIVE_ASSET_TARGETS:
+                    raise ValueError(
+                        f"Creative target '{target}' requires an explicit card with targets including '{target}' (max 1 card)"
+                    )
                 raise ValueError(f"Target '{target}' has no matching cards")
+            if target in IOS_CREATIVE_ASSET_TARGETS and len(matched_cards) > 1:
+                raise ValueError(
+                    f"Creative target '{target}' supports at most 1 card per placement (found {len(matched_cards)})"
+                )
     if len(config['cards']) > 100:
         raise ValueError("Studio supports at most 100 cards per project")
     if config.get('studio', {}).get('requireExportEvidence'):
@@ -387,7 +451,18 @@ def check_config(config):
 
 
 def cards_for_target(config, target):
-    """Return cards scoped to *target*, defaulting to all cards when ``card.targets`` is omitted."""
+    """Return cards scoped to *target*.
+
+    Standard screenshot and App Clip targets inherit unscoped cards; iOS Header and
+    Search Results creative placements require explicit ``card.targets`` membership so
+    multi-card screenshot decks never spill into single-slot storefront placements.
+    """
+    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS
+    if target in IOS_CREATIVE_ASSET_TARGETS:
+        return [
+            card for card in config.get('cards', [])
+            if isinstance(card.get('targets'), list) and target in card['targets']
+        ]
     return [
         card for card in config.get('cards', [])
         if not card.get('targets') or target in card['targets']

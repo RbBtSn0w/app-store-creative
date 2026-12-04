@@ -1,15 +1,62 @@
-import type { BackgroundConfig, CardConfig, CardOffset, CreativeConfig, LocalizedCard, TargetDevice } from './types';
+import { isCreativeAssetTarget, type BackgroundConfig, type CardConfig, type CardOffset, type CreativeConfig, type LocalizedCard, type TargetDevice } from './types';
 
 export function defaultCardLayout(target: TargetDevice): NonNullable<CardConfig['layout']> {
   if (target.startsWith('mac_')) return 'mac_native_hero';
   if (target === 'app_clip_header') return 'app_clip_banner';
+  if (target === 'ios_product_page_header' || target === 'ios_header_search_universal') return 'header_billboard';
+  if (target === 'ios_search_results') return 'search_showcase';
   if (target === 'google_play_feature_graphic') return 'feature_graphic_banner';
   if (target.endsWith('_landscape')) return 'landscape_hero';
   return 'phone_bottom';
 }
 
 export function cardsForTarget(config: CreativeConfig, target: TargetDevice): CardConfig[] {
+  if (isCreativeAssetTarget(target)) {
+    return config.cards.filter(card => Array.isArray(card.targets) && card.targets.includes(target));
+  }
   return config.cards.filter(card => !card.targets?.length || card.targets.includes(target));
+}
+
+const DEDICATED_CREATIVE_TARGETS: TargetDevice[] = ['ios_product_page_header', 'ios_search_results'];
+
+export function creativeTargetConflict(targets: TargetDevice[]): string | null {
+  const hasUniversal = targets.includes('ios_header_search_universal');
+  const dedicated = DEDICATED_CREATIVE_TARGETS.filter(t => targets.includes(t));
+  if (hasUniversal && dedicated.length > 0) {
+    return `ios_header_search_universal cannot be combined with ${dedicated.join(' or ')}; choose either the Universal 16:9 slot or the dedicated Header/Search targets.`;
+  }
+  return null;
+}
+
+export function toggleCreativeTarget(
+  targets: TargetDevice[],
+  id: TargetDevice,
+  checked: boolean,
+): { targets: TargetDevice[]; notice?: string } {
+  if (!checked) {
+    return { targets: targets.filter(value => value !== id) };
+  }
+  if (id === 'ios_header_search_universal') {
+    const removed = DEDICATED_CREATIVE_TARGETS.filter(t => targets.includes(t));
+    const next = targets.filter(value => value !== id && !DEDICATED_CREATIVE_TARGETS.includes(value));
+    return {
+      targets: [...next, id],
+      ...(removed.length
+        ? { notice: `Replaced ${removed.join(', ')} with Universal Header & Search (16:9).` }
+        : {}),
+    };
+  }
+  if (DEDICATED_CREATIVE_TARGETS.includes(id)) {
+    const hadUniversal = targets.includes('ios_header_search_universal');
+    const next = targets.filter(value => value !== id && value !== 'ios_header_search_universal');
+    return {
+      targets: [...next, id],
+      ...(hadUniversal
+        ? { notice: `Replaced Universal Header & Search with dedicated ${id}.` }
+        : {}),
+    };
+  }
+  return { targets: targets.includes(id) ? targets : [...targets, id] };
 }
 
 function localeCardEntry(config: CreativeConfig, cardId: string, locale: string): LocalizedCard {

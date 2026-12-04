@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -17,11 +18,25 @@ def check_remote_target(target, delivery, config=None):
                   'locale', 'target', 'plan_digest', 'display_type')
         if target.get('platform') != 'IOS' or 'version_id' in target:
             raise ValueError('Invalid CPP publication target')
-        from asc_display_types import IOS_SCREENSHOT_TYPES
-        if target.get('display_type') != IOS_SCREENSHOT_TYPES.get(target.get('target')):
-            raise ValueError('CPP display type does not match device')
+        from asc_display_types import (
+            IOS_CREATIVE_ASSET_TARGETS,
+            IOS_CREATIVE_PLACEMENT_TYPES,
+            IOS_SCREENSHOT_TYPES,
+        )
+        cpp_target_name = target.get('target')
+        if cpp_target_name in IOS_CREATIVE_ASSET_TARGETS:
+            if target.get('display_type') != 'CREATIVE_ASSETS':
+                raise ValueError('CPP display type does not match creative placement target')
+            expected_placements = list(IOS_CREATIVE_PLACEMENT_TYPES[cpp_target_name])
+            if 'placement_types' in target and target.get('placement_types') != expected_placements:
+                raise ValueError('CPP placement types do not match creative target')
+            allowed_set_keys = {'screenshot', 'preview', *expected_placements}
+        else:
+            if target.get('display_type') != IOS_SCREENSHOT_TYPES.get(cpp_target_name):
+                raise ValueError('CPP display type does not match device')
+            allowed_set_keys = {'screenshot', 'preview'}
         sets = target.get('set_ids')
-        if (not isinstance(sets, dict) or set(sets) - {'screenshot', 'preview'} or
+        if (not isinstance(sets, dict) or set(sets) - allowed_set_keys or
                 any(not isinstance(v, str) or not v.strip() for v in sets.values())):
             raise ValueError('Invalid CPP media set bindings')
         if not re.fullmatch(r'[0-9a-f]{64}', str(target.get('plan_digest', ''))):
@@ -53,7 +68,33 @@ def check_remote_target(target, delivery, config=None):
         raise ValueError('Remote target bundle identifier does not match configuration')
 
 
+def _resolve_poster_time_code(asset_path, config):
+    time_code = config.get('previewVideo', {}).get('posterFrameTimeCode')
+    parts = asset_path.split('/')
+    # Check target-scoped preview path: media/<locale>/<target>/preview/app_preview.mp4
+    if len(parts) >= 5 and parts[0] == 'media' and parts[3] == 'preview':
+        p_locale, p_target = parts[1], parts[2]
+        l_cfg = config.get('localizations', {}).get(p_locale, {})
+        l_pv = l_cfg.get('previewVideo') if isinstance(l_cfg, dict) else None
+        if isinstance(l_pv, dict) and 'posterFrameTimeCode' in l_pv:
+            time_code = l_pv['posterFrameTimeCode']
+        g_t = config.get('previewVideo', {}).get('targets', {}).get(p_target, {})
+        if isinstance(g_t, dict) and 'posterFrameTimeCode' in g_t:
+            time_code = g_t['posterFrameTimeCode']
+        if isinstance(l_pv, dict):
+            l_t = l_pv.get('targets', {}).get(p_target, {})
+            if isinstance(l_t, dict) and 'posterFrameTimeCode' in l_t:
+                time_code = l_t['posterFrameTimeCode']
+    else:
+        for locale, l_cfg in config.get('localizations', {}).items():
+            if isinstance(l_cfg, dict) and f'/{locale}/' in f"/{asset_path}":
+                if isinstance(l_cfg.get('previewVideo'), dict) and 'posterFrameTimeCode' in l_cfg['previewVideo']:
+                    time_code = l_cfg['previewVideo']['posterFrameTimeCode']
+    return time_code
+
+
 def publication_assets(manifest, config, package=None, prefix='', target=None):
+    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS, IOS_CREATIVE_PLACEMENT_TYPES
     assets = []
     selected = manifest['assets']
     if target and target.get('kind') == 'customProductPageVersion':
@@ -86,39 +127,72 @@ def publication_assets(manifest, config, package=None, prefix='', target=None):
         metadata['path'] = prefix + asset['path']
         if asset['role'] == 'screenshot' and '/app_clip_header/' in f"/{asset['path']}":
             metadata['surface'] = 'app_clip_header'
+        for creative_target in sorted(IOS_CREATIVE_ASSET_TARGETS):
+            if f'/{creative_target}/' in f"/{asset['path']}":
+                metadata['surface'] = 'creative_assets'
+                metadata['placement_types'] = list(IOS_CREATIVE_PLACEMENT_TYPES[creative_target])
+                break
         if package is not None:
             with (package / asset['path']).open('rb') as stream:
                 metadata['source_checksum'] = hashlib.file_digest(stream, 'md5').hexdigest()
         if asset['role'] == 'preview':
-            time_code = config.get('previewVideo', {}).get('posterFrameTimeCode')
-            parts = asset['path'].split('/')
-            # Check target-scoped preview path: media/<locale>/<target>/preview/app_preview.mp4
-            if len(parts) >= 5 and parts[0] == 'media' and parts[3] == 'preview':
-                p_locale, p_target = parts[1], parts[2]
-                l_cfg = config.get('localizations', {}).get(p_locale, {})
-                l_pv = l_cfg.get('previewVideo') if isinstance(l_cfg, dict) else None
-                if isinstance(l_pv, dict) and 'posterFrameTimeCode' in l_pv:
-                    time_code = l_pv['posterFrameTimeCode']
-                g_t = config.get('previewVideo', {}).get('targets', {}).get(p_target, {})
-                if isinstance(g_t, dict) and 'posterFrameTimeCode' in g_t:
-                    time_code = g_t['posterFrameTimeCode']
-                if isinstance(l_pv, dict):
-                    l_t = l_pv.get('targets', {}).get(p_target, {})
-                    if isinstance(l_t, dict) and 'posterFrameTimeCode' in l_t:
-                        time_code = l_t['posterFrameTimeCode']
-            else:
-                for locale, l_cfg in config.get('localizations', {}).items():
-                    if isinstance(l_cfg, dict) and f'/{locale}/' in f"/{asset['path']}":
-                        if isinstance(l_cfg.get('previewVideo'), dict) and 'posterFrameTimeCode' in l_cfg['previewVideo']:
-                            time_code = l_cfg['previewVideo']['posterFrameTimeCode']
-            metadata['poster_frame_time_code'] = time_code
+            metadata['poster_frame_time_code'] = _resolve_poster_time_code(asset['path'], config)
         assets.append(metadata)
     return assets
 
 
+def compile_creative_asset_manifest(manifest, config, prefix=''):
+    """Compile an `asc asset-library manifest` (schemaVersion 1) for Header and Search Results."""
+    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS, IOS_CREATIVE_PLACEMENT_TYPES
+
+    grouped = {}
+    ordered_keys = []
+    for asset in manifest.get('assets', []):
+        role = asset.get('role')
+        if role not in ('screenshot', 'preview'):
+            continue
+        parts = asset.get('path', '').split('/')
+        if len(parts) < 4 or parts[0] != 'media':
+            continue
+        locale, target_name = parts[1], parts[2]
+        if target_name not in IOS_CREATIVE_ASSET_TARGETS:
+            continue
+        key = (locale, target_name)
+        if key not in grouped:
+            grouped[key] = {}
+            ordered_keys.append(key)
+        grouped[key][role] = asset
+
+    entries = []
+    for locale, target_name in ordered_keys:
+        slot = grouped[(locale, target_name)]
+        # A creative placement slot accepts either 1 video or 1 image; video takes precedence when produced.
+        chosen = slot.get('preview') or slot.get('screenshot')
+        if not chosen:
+            continue
+        time_code = _resolve_poster_time_code(chosen['path'], config) if chosen['role'] == 'preview' else None
+        for placement_type in IOS_CREATIVE_PLACEMENT_TYPES[target_name]:
+            entry = {
+                'locale': locale,
+                'file': prefix + chosen['path'],
+                'placementType': placement_type,
+            }
+            if chosen['role'] == 'preview' and time_code:
+                entry['previewFrameTimeCode'] = time_code
+            entries.append(entry)
+    if not entries:
+        return None
+    return {'schemaVersion': 1, 'entries': entries}
+
+
 def asc_delivery_guidance(manifest, config, delivery_target=None, upload_method=None):
-    """Build per-target ASC handoff guidance (Asset Library, iPhone Duo, App Clip)."""
-    from asc_display_types import APP_CLIP_TARGETS, IPHONE_DUO_TARGETS, asc_upload_spec
+    """Build per-target ASC handoff guidance (Asset Library, iPhone Duo, App Clip, Header & Search)."""
+    from asc_display_types import (
+        APP_CLIP_TARGETS,
+        IOS_CREATIVE_ASSET_TARGETS,
+        IPHONE_DUO_TARGETS,
+        asc_upload_spec,
+    )
     publishing = config.get('publishing', {}) or {}
     platform = (delivery_target or {}).get('platform') if isinstance(delivery_target, dict) else None
     plat_cfg = {}
@@ -151,7 +225,10 @@ def asc_delivery_guidance(manifest, config, delivery_target=None, upload_method=
                     if not platform or target_platform(t) == platform.upper()
                 ]
             )
-            inferred_targets = [t for t in candidate_targets if t in APP_PREVIEW_SPECS]
+            inferred_targets = [
+                t for t in candidate_targets
+                if t in APP_PREVIEW_SPECS and t not in IOS_CREATIVE_ASSET_TARGETS
+            ]
         elif len(parts) >= 4 and parts[0] == 'media' and parts[2] != 'preview':
             inferred_targets = [parts[2]]
         elif isinstance(delivery_target, dict) and isinstance(delivery_target.get('targets'), list) and len(delivery_target['targets']) == 1:
@@ -164,12 +241,19 @@ def asc_delivery_guidance(manifest, config, delivery_target=None, upload_method=
                 spec = asc_upload_spec(target_name, role, upload_method=effective_method)
                 seen[key] = {'target': target_name, 'role': role, **spec}
     entries = list(seen.values())
-    if effective_method is None and not any(
-        e['target'] in IPHONE_DUO_TARGETS or e['target'] in APP_CLIP_TARGETS or e['role'] == 'preview'
+    creative_manifest = compile_creative_asset_manifest(manifest, config)
+    if effective_method is None and creative_manifest is None and not any(
+        e['target'] in IPHONE_DUO_TARGETS
+        or e['target'] in APP_CLIP_TARGETS
+        or e['target'] in IOS_CREATIVE_ASSET_TARGETS
+        or e['role'] == 'preview'
         for e in entries
     ):
         return None
-    return {'upload_method': effective_method or 'auto', 'targets': entries}
+    guidance = {'upload_method': effective_method or 'auto', 'targets': entries}
+    if creative_manifest is not None:
+        guidance['creative_manifest'] = creative_manifest
+    return guidance
 
 
 def committed_archive(root, package, commit, manifest, archive_path=None):
@@ -878,7 +962,11 @@ class PublicationOperations:
                     self._write_path(target, plan)
                 result['handoff_path'] = str(target)
                 result['observations_exported'] = self._export_observation_records(publication_id, plan_hash)
-                if plan.get('archive_policy', {}).get('mediaMode') == 'local' or plan.get('retrieval_proof', {}).get('media_mode') == 'local':
+                media_mode = (
+                    (plan.get('archive_policy') or {}).get('mediaMode')
+                    or (plan.get('retrieval_proof') or {}).get('media_mode')
+                )
+                if media_mode == 'local':
                     local_dir = self.paths.publications / publication_id / 'local_delivery'
                     if not (local_dir / 'manifest.json').exists():
                         delivery = self._read('deliveries', plan['delivery_id'])
@@ -886,4 +974,27 @@ class PublicationOperations:
                         mf = json.loads((pkg / 'manifest.json').read_text())
                         self._generate_local_delivery(publication_id, plan['delivery_id'], plan['target'], mf, pkg)
                     result['local_delivery_path'] = str(local_dir)
+                if media_mode != 'external':
+                    delivery = self._read('deliveries', plan['delivery_id'])
+                    pkg = self.delivery_path(delivery)
+                    mf = json.loads((pkg / 'manifest.json').read_text())
+                    cfg = json.loads((pkg / 'recipe/config.json').read_text())
+                    cm_path = self.paths.publications / publication_id / 'creative-assets.manifest.json'
+                    if media_mode == 'local':
+                        prefix = 'local_delivery/'
+                    else:
+                        archive_root = self._archive_repository(plan.get('archive_repository'))
+                        archive_dir = (archive_root / plan['archive_path']).resolve()
+                        rel_dir = Path(os.path.relpath(archive_dir, cm_path.parent.resolve())).as_posix()
+                        prefix = '' if rel_dir == '.' else rel_dir.rstrip('/') + '/'
+                    creative_mf = compile_creative_asset_manifest(mf, cfg, prefix=prefix)
+                    if creative_mf is not None:
+                        if cm_path.resolve() != cm_path:
+                            raise ValueError('Creative manifest path is symlinked')
+                        if cm_path.exists():
+                            if cm_path.read_bytes() != canonical(creative_mf):
+                                raise ValueError('Existing immutable creative manifest differs from publication plan')
+                        else:
+                            self._write_path(cm_path, creative_mf)
+                        result['creative_manifest_path'] = str(cm_path)
             return result

@@ -292,7 +292,33 @@ def _run_validation(
 
     slot_counts: Dict[Tuple[str, str], int] = {}
     app_clip_counts: Dict[str, int] = {}
-    strict_orientation_targets = {"app_clip_header", "mac_16_10", "google_play_feature_graphic"}
+    creative_placement_counts: Dict[Tuple[str, str], int] = {}
+    strict_orientation_targets = {
+        "app_clip_header",
+        "ios_product_page_header",
+        "ios_header_search_universal",
+        "mac_16_10",
+        "google_play_feature_graphic",
+    }
+
+    active_locales = list(locales if locales is not None else config.get("project", {}).get("locales", ["en-US"]))
+    active_targets = list(targets if targets is not None else config.get("targets", ["iphone_6_9"]))
+    if "ios_header_search_universal" in active_targets and (
+        "ios_product_page_header" in active_targets or "ios_search_results" in active_targets
+    ):
+        errors.append(
+            "Universal target 'ios_header_search_universal' cannot be combined with dedicated "
+            "'ios_product_page_header' or 'ios_search_results' targets in the same scope"
+        )
+    for locale in active_locales:
+        for target_name in active_targets:
+            if target_name in asc_display_types.IOS_CREATIVE_ASSET_TARGETS:
+                for card in contract.cards_for_target(config, target_name):
+                    resolved, _ = contract.resolve_card(config, card, target_name, locale)
+                    for violation in contract.check_creative_copy_compliance(
+                        resolved.get("headline"), resolved.get("subheadline")
+                    ):
+                        errors.append(f"{locale}/{target_name}/{card['id']}: {violation}")
 
     print("🔍 Running Zero-Network Apple Store Verification...")
 
@@ -302,24 +328,39 @@ def _run_validation(
         rel = png.relative_to(art_dir)
         size_bytes = png.stat().st_size
         sha = compute_sha256(png)
+        target_key = next((match_target_spec(p) for p in rel.parts if match_target_spec(p)), None)
+        is_creative_asset = (
+            target_key in asc_display_types.IOS_CREATIVE_ASSET_TARGETS and "preview" not in rel.parts
+        )
 
-        # 1. File size check (Max 10MB per Apple App Store screenshot rule)
-        if size_bytes > 10 * 1024 * 1024:
-            errors.append(f"File exceeds 10MB limit: {rel} ({size_bytes / 1024 / 1024:.2f}MB)")
+        # 1. File size check (500MB for ASC Creative Assets; 10MB for standard screenshots)
+        max_png_bytes = 500 * 1024 * 1024 if is_creative_asset else 10 * 1024 * 1024
+        if size_bytes > max_png_bytes:
+            limit_label = "500MB" if is_creative_asset else "10MB"
+            errors.append(f"File exceeds {limit_label} limit: {rel} ({size_bytes / 1024 / 1024:.2f}MB)")
 
         # 2. Dimensions and Alpha check
         try:
             w, h, has_alpha = read_image_meta(png)
-            allow_alpha = config.get("project", {}).get("allowAlpha", False) or config.get("allowAlpha", False)
+            allow_alpha = (
+                False
+                if is_creative_asset
+                else (config.get("project", {}).get("allowAlpha", False) or config.get("allowAlpha", False))
+            )
             if has_alpha and not allow_alpha:
                 errors.append(f"Screenshot contains Alpha channel (Apple requires 24-bit RGB without transparency): {rel}")
 
             # Match target directory to expected dimensions (skip preview evidence/posters under preview/)
-            target_key = next((match_target_spec(p) for p in rel.parts if match_target_spec(p)), None)
             if target_key and "preview" not in rel.parts:
                 expected_spec = TARGET_SPECS[target_key]
                 exp_w, exp_h = expected_spec["width"], expected_spec["height"]
-                if target_key.endswith("_landscape") or target_key in strict_orientation_targets:
+                if target_key == "ios_search_results":
+                    if not asc_display_types.is_valid_search_results_dimensions(w, h):
+                        errors.append(
+                            f"Dimension mismatch for {target_key}: {rel} is {w}x{h}, "
+                            "expected 3:2 landscape between 1920x1280 and 3840x2560"
+                        )
+                elif target_key.endswith("_landscape") or target_key in strict_orientation_targets:
                     if (w, h) != (exp_w, exp_h):
                         errors.append(f"Dimension mismatch for {target_key}: {rel} is {w}x{h}, expected {exp_w}x{exp_h}")
                 elif (w, h) != (exp_w, exp_h) and (w, h) != (exp_h, exp_w):
@@ -331,6 +372,11 @@ def _run_validation(
                 if target_key == "app_clip_header" and len(rel.parts) >= 2:
                     loc_key = rel.parts[0]
                     app_clip_counts[loc_key] = app_clip_counts.get(loc_key, 0) + 1
+                if target_key in asc_display_types.IOS_CREATIVE_ASSET_TARGETS and len(rel.parts) >= 2:
+                    loc_key = rel.parts[0]
+                    for placement_type in asc_display_types.IOS_CREATIVE_PLACEMENT_TYPES[target_key]:
+                        cp_key = (loc_key, placement_type)
+                        creative_placement_counts[cp_key] = creative_placement_counts.get(cp_key, 0) + 1
 
             asset_records[str(rel)] = {
                 "sha256": sha,
@@ -352,10 +398,21 @@ def _run_validation(
             errors.append(
                 f"App Clip header for {locale_part} has {count} images (Apple maximum is 1)"
             )
+    for (locale_part, placement_type), count in sorted(creative_placement_counts.items()):
+        if count > 1:
+            errors.append(
+                f"ASC creative placement {placement_type} for {locale_part} has {count} images (Apple maximum is 1)"
+            )
 
     preview_slot_counts: Dict[Tuple[str, str], int] = {}
+    creative_video_counts: Dict[Tuple[str, str], int] = {}
     for entry in preview_entries:
         if entry["locale"] and entry["target"]:
+            if entry["target"] in asc_display_types.IOS_CREATIVE_ASSET_TARGETS:
+                for placement_type in asc_display_types.IOS_CREATIVE_PLACEMENT_TYPES[entry["target"]]:
+                    ckey = (entry["locale"], placement_type)
+                    creative_video_counts[ckey] = creative_video_counts.get(ckey, 0) + 1
+                continue
             group = asc_display_types.ASSET_LIBRARY_PLACEMENT_GROUPS.get(entry["target"])
             if group:
                 pkey = (entry["locale"], group)
@@ -364,6 +421,11 @@ def _run_validation(
         if count > 3:
             errors.append(
                 f"ASC preview slot {group} for {locale_part} has {count} previews (Apple maximum is 3)"
+            )
+    for (locale_part, placement_type), count in sorted(creative_video_counts.items()):
+        if count > 1:
+            errors.append(
+                f"ASC creative placement {placement_type} for {locale_part} has {count} videos (Apple maximum is 1)"
             )
 
     # Check videos if present
@@ -385,16 +447,25 @@ def _run_validation(
             duration = float(probe["format"]["duration"])
             fps = float(Fraction(video["r_frame_rate"]))
             width, height = int(video["width"]), int(video["height"])
-            if video.get("codec_name") != "h264" or audio.get("codec_name") != "aac":
-                raise ValueError("App Preview requires H.264 video and AAC audio")
             rel_str = str(rel)
             matched_entry = preview_entries_by_path.get(rel_str)
+            inferred_target = (
+                matched_entry.get("target")
+                if matched_entry and matched_entry.get("target")
+                else next((match_target_spec(p) for p in rel.parts if match_target_spec(p)), None)
+            )
+            is_creative_video = inferred_target in asc_display_types.IOS_CREATIVE_VIDEO_TARGETS
+            if is_creative_video:
+                if video.get("codec_name") != "h264" or (audio and audio.get("codec_name") != "aac"):
+                    raise ValueError("Creative asset video requires H.264 video (and AAC if an audio track is present)")
+            else:
+                if video.get("codec_name") != "h264" or audio.get("codec_name") != "aac":
+                    raise ValueError("App Preview requires H.264 video and AAC audio")
             if matched_entry:
                 v_preview = matched_entry["config"]
                 expected_size = (matched_entry["width"], matched_entry["height"])
             else:
                 v_preview = preview
-                inferred_target = next((match_target_spec(p) for p in rel.parts if match_target_spec(p)), None)
                 if inferred_target:
                     orientation = v_preview.get("orientation") or (
                         "landscape" if asc_display_types.is_landscape_target(inferred_target) else "portrait"
@@ -416,11 +487,12 @@ def _run_validation(
                         v_preview.get("height"),
                     )
             allow_silent = (
-                allow_silent_audio
+                is_creative_video
+                or allow_silent_audio
                 or v_preview.get("allowSilentAudio", False)
                 or config.get("allowSilentAudio", False)
             )
-            loudness = inspect_audio_loudness(mp4)
+            loudness = inspect_audio_loudness(mp4) if audio else {}
             if not allow_silent:
                 if not shutil.which("ffmpeg"):
                     raise ValueError("ffmpeg is required to inspect App Preview audio loudness")
@@ -430,17 +502,26 @@ def _run_validation(
                 max_vol = loudness.get("max_volume")
                 if (mean_vol is not None and mean_vol < -80.0) or (max_vol is not None and max_vol < -80.0):
                     raise ValueError("App Preview audio track is silent (< -80 dB); audible commentary or soundtrack required")
-            if not 14.95 <= duration <= 30.05 or not 0 < fps <= 30:
-                raise ValueError("App Preview requires 15-30 seconds and at most 30 fps")
-            if (width, height) != expected_size:
-                raise ValueError(f"App Preview dimensions must be {expected_size}")
+            if is_creative_video:
+                valid_fps = abs(fps - 30.0) <= 0.1 or abs(fps - 60.0) <= 0.1
+                if not 4.95 <= duration <= 30.05 or not valid_fps:
+                    raise ValueError("Creative asset video requires 5-30 seconds at 30 fps or 60 fps")
+                if inferred_target == "ios_search_results" and not asc_display_types.is_valid_search_results_dimensions(width, height):
+                    raise ValueError("Search Results video must use a 3:2 resolution between 1920x1280 and 3840x2560")
+                if (width, height) != expected_size:
+                    raise ValueError(f"Creative asset video dimensions must be {expected_size}")
+            else:
+                if not 14.95 <= duration <= 30.05 or not 0 < fps <= 30:
+                    raise ValueError("App Preview requires 15-30 seconds and at most 30 fps")
+                if (width, height) != expected_size:
+                    raise ValueError(f"App Preview dimensions must be {expected_size}")
             if abs(fps - float(v_preview.get("fps", 30))) > .01:
                 raise ValueError("App Preview fps differs from configuration")
             if (v_preview.get("enabled") or preview_entries) and abs(duration - float(v_preview.get("duration", 20))) > .05:
                 raise ValueError("App Preview duration differs from configuration")
             v_rec = {"sha256": sha, "type": "video", "size_bytes": size_bytes,
                      "duration": duration, "fps": fps, "width": width, "height": height,
-                     "video_codec": video["codec_name"], "audio_codec": audio["codec_name"]}
+                     "video_codec": video["codec_name"], "audio_codec": audio.get("codec_name", "none")}
             if loudness:
                 if "mean_volume" in loudness:
                     v_rec["mean_volume_db"] = loudness["mean_volume"]

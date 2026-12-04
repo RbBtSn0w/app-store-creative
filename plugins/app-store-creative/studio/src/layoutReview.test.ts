@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutIssues, classifyPose } from './layoutReview';
+import { layoutIssues, classifyPose, creativeCopyIssues } from './layoutReview';
 
 const bounds = { left: 0, top: 0, right: 400, bottom: 870 };
 const copy = { left: 30, top: 40, right: 370, bottom: 120 };
@@ -19,6 +19,19 @@ describe('preview and export layout review', () => {
   });
   it('ignores subpixel contact / slight 3D bounding box projection under 4px', () => {
     expect(layoutIssues(bounds, [copy], copy, { left: 30, top: 118, right: 370, bottom: 830 })).toEqual([]);
+  });
+  it('flags copy extending outside the Art Safe Area on creative header and search placements', () => {
+    const canvas = { left: 0, top: 0, right: 1920, bottom: 823 };
+    const safeArea = { left: 548.5, top: 246.5, right: 1371.5, bottom: 577 };
+    expect(layoutIssues(canvas, [{ left: 600, top: 280, right: 1200, bottom: 360 }], undefined, undefined, safeArea)).toEqual([]);
+    expect(layoutIssues(canvas, [{ left: 300, top: 280, right: 1200, bottom: 360 }], undefined, undefined, safeArea)).toContain(
+      'Copy extends outside the Art Safe Area and may be cropped across orientations'
+    );
+  });
+  it('detects prohibited pricing, URLs, and competitor platform mentions in creative copy', () => {
+    expect(creativeCopyIssues('Instant AI Note Search', 'Private on-device workspace')).toEqual([]);
+    const issues = creativeCopyIssues('50% OFF — $9.99 at https://example.com', 'Also on Google Play');
+    expect(issues.length).toBeGreaterThanOrEqual(3);
   });
 });
 

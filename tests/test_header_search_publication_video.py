@@ -1,0 +1,605 @@
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCRIPTS_DIR = (
+    Path(__file__).resolve().parent.parent
+    / "plugins"
+    / "app-store-creative"
+    / "skills"
+    / "app-store-creative"
+    / "runtime"
+    / "scripts"
+)
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+import artifact_lifecycle
+import asc_observation_adapter
+import companion_generator
+import publication_lifecycle
+import validator
+import video_engine
+from test_header_search_contracts import _base_config, _make_rgb_png
+
+
+def _encode_test_mp4(
+    path: Path,
+    width: int,
+    height: int,
+    fps: int,
+    duration: float,
+    *,
+    with_audio: bool = False,
+    color: str = "#112244",
+) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise unittest.SkipTest("ffmpeg is required for creative video tests")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg,
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"color=c={color}:s={width}x{height}:r={fps}:d={duration}",
+    ]
+    if with_audio:
+        cmd += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"anullsrc=channel_layout=stereo:sample_rate=48000:d={duration}",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ]
+    cmd += [
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-t",
+        str(duration),
+        str(path),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True)
+
+
+class TestHeaderSearchVideoAndManifest(unittest.TestCase):
+    def test_validator_accepts_5_to_30s_60fps_silent_creative_videos_and_rejects_short_clips(self):
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg and ffprobe required")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir)
+            src_vid = repo / "captures" / "header_loop.mp4"
+            _encode_test_mp4(src_vid, 1920, 1080, 60, 8.0, with_audio=False)
+
+            cfg = _base_config()
+            cfg["previewVideo"] = {
+                "targets": {
+                    "ios_product_page_header": {
+                        "enabled": True,
+                        "source": "captures/header_loop.mp4",
+                        "fps": 60,
+                        "duration": 6,
+                        "posterFrameTimeCode": "00:00:02:00",
+                    },
+                    "ios_search_results": {
+                        "enabled": True,
+                        "source": "captures/header_loop.mp4",
+                        "fps": 30,
+                        "duration": 8,
+                        "width": 1920,
+                        "height": 1280,
+                    },
+                }
+            }
+            (repo / "creative.config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+            art = repo / "artifacts"
+            (art / "en-US" / "iphone_6_9").mkdir(parents=True)
+            (art / "en-US" / "ios_product_page_header").mkdir(parents=True)
+            (art / "en-US" / "ios_search_results").mkdir(parents=True)
+            (art / "en-US" / "iphone_6_9" / "01-hero.png").write_bytes(_make_rgb_png(1320, 2868))
+            (art / "en-US" / "iphone_6_9" / "02-sync.png").write_bytes(_make_rgb_png(1320, 2868))
+            (art / "en-US" / "ios_product_page_header" / "00-header.png").write_bytes(_make_rgb_png(3840, 1646))
+            (art / "en-US" / "ios_search_results" / "00-search.png").write_bytes(_make_rgb_png(3840, 2560))
+
+            # 6s @ 60fps trackless creative header video + 8s @ 30fps silent AAC search video
+            _encode_test_mp4(
+                art / "en-US" / "ios_product_page_header" / "preview" / "app_preview.mp4",
+                3840,
+                1646,
+                60,
+                6.0,
+                with_audio=False,
+            )
+            _encode_test_mp4(
+                art / "en-US" / "ios_search_results" / "preview" / "app_preview.mp4",
+                1920,
+                1280,
+                30,
+                8.0,
+                with_audio=True,
+            )
+
+            res = validator.run_validation(repo, repo / "creative.config.json", art, allow_silent_audio=False)
+            self.assertEqual(res["status"], "PASS", res["errors"])
+
+            # Under 5s (e.g. 3s) must fail ASC creative video bounds (PT5S..PT30S)
+            cfg["previewVideo"]["targets"]["ios_product_page_header"]["duration"] = 3
+            (repo / "creative.config.json").write_text(json.dumps(cfg), encoding="utf-8")
+            _encode_test_mp4(
+                art / "en-US" / "ios_product_page_header" / "preview" / "app_preview.mp4",
+                3840,
+                1646,
+                60,
+                3.0,
+                with_audio=False,
+            )
+            res_short = validator.run_validation(repo, repo / "creative.config.json", art)
+            self.assertEqual(res_short["status"], "FAIL")
+            self.assertTrue(any("5-30 seconds" in e for e in res_short["errors"]), res_short["errors"])
+
+    def test_compile_creative_asset_manifest_prioritizes_video_and_deduplicates_universal(self):
+        cfg = _base_config()
+        cfg["previewVideo"] = {
+            "targets": {
+                "ios_product_page_header": {
+                    "enabled": True,
+                    "source": "captures/h.mp4",
+                    "posterFrameTimeCode": "00:00:02:00",
+                }
+            }
+        }
+        manifest = {
+            "assets": [
+                {"path": "media/en-US/iphone_6_9/01-hero.png", "artifact_id": "a1", "role": "screenshot", "sha256": "1" * 64},
+                {"path": "media/en-US/ios_product_page_header/00-header.png", "artifact_id": "a2", "role": "screenshot", "sha256": "2" * 64},
+                {"path": "media/en-US/ios_product_page_header/preview/app_preview.mp4", "artifact_id": "a3", "role": "preview", "sha256": "3" * 64},
+                {"path": "media/en-US/ios_search_results/00-search.png", "artifact_id": "a4", "role": "screenshot", "sha256": "4" * 64},
+            ]
+        }
+        compiled = publication_lifecycle.compile_creative_asset_manifest(manifest, cfg)
+        self.assertEqual(compiled["schemaVersion"], 1)
+        self.assertEqual(
+            compiled["entries"],
+            [
+                {
+                    "locale": "en-US",
+                    "file": "media/en-US/ios_product_page_header/preview/app_preview.mp4",
+                    "placementType": "PRODUCT_PAGE_HEADER_ASSET",
+                    "previewFrameTimeCode": "00:00:02:00",
+                },
+                {
+                    "locale": "en-US",
+                    "file": "media/en-US/ios_search_results/00-search.png",
+                    "placementType": "APP_STORE_SEARCH_RESULTS_ASSET",
+                },
+            ],
+        )
+
+        guidance = publication_lifecycle.asc_delivery_guidance(manifest, cfg, {"platform": "IOS"})
+        self.assertIn("creative_manifest", guidance)
+        self.assertEqual(guidance["creative_manifest"], compiled)
+
+        # Universal 5244x2950 asset populates BOTH placement slots from a single file
+        univ_cfg = {
+            "project": {"id": "demo", "name": "Demo", "bundleId": "com.example.demo", "locales": ["en-US"]},
+            "targets": ["ios_header_search_universal"],
+            "cards": [{"id": "00-univ", "headline": "Hero", "targets": ["ios_header_search_universal"]}],
+        }
+        univ_manifest = {
+            "assets": [
+                {"path": "media/en-US/ios_header_search_universal/00-univ.png", "artifact_id": "u1", "role": "screenshot", "sha256": "5" * 64}
+            ]
+        }
+        univ_compiled = publication_lifecycle.compile_creative_asset_manifest(univ_manifest, univ_cfg)
+        self.assertEqual(
+            univ_compiled["entries"],
+            [
+                {
+                    "locale": "en-US",
+                    "file": "media/en-US/ios_header_search_universal/00-univ.png",
+                    "placementType": "PRODUCT_PAGE_HEADER_ASSET",
+                },
+                {
+                    "locale": "en-US",
+                    "file": "media/en-US/ios_header_search_universal/00-univ.png",
+                    "placementType": "APP_STORE_SEARCH_RESULTS_ASSET",
+                },
+            ],
+        )
+
+    def test_asc_observation_adapter_normalizes_asset_library_creative_placements(self):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        md5_hex = hashlib.md5(b"header-bytes").hexdigest()
+        plan = {
+            "id": "pub1",
+            "target": {"app_id": "123", "version_id": "v1", "platform": "IOS", "bundle_id": "com.example.demo"},
+            "assets": [
+                {
+                    "path": "releases/r1/media/en-US/ios_product_page_header/00-header.png",
+                    "artifact_id": "art_header_1",
+                    "role": "screenshot",
+                    "surface": "creative_assets",
+                    "placement_types": ["PRODUCT_PAGE_HEADER_ASSET"],
+                    "sha256": "a" * 64,
+                    "source_checksum": md5_hex,
+                }
+            ],
+        }
+        asc_response = json.dumps(
+            {
+                "data": [
+                    {
+                        "type": "appAssetPlacements",
+                        "id": "pl_1",
+                        "attributes": {
+                            "placementType": "PRODUCT_PAGE_HEADER_ASSET",
+                            "placementGroup": "DEFAULT_PROFILE",
+                        },
+                        "relationships": {
+                            "appStoreVersionLocalization": {"data": {"type": "appStoreVersionLocalizations", "id": "loc_en"}},
+                            "image": {"data": {"type": "appAssetLibraryImages", "id": "img_99"}},
+                        },
+                    }
+                ],
+                "included": [
+                    {
+                        "type": "appAssetLibraryImages",
+                        "id": "img_99",
+                        "attributes": {
+                            "sourceFileChecksum": md5_hex,
+                            "assetDeliveryState": {"state": "COMPLETE"},
+                            "imageAsset": {"width": 3840, "height": 1646},
+                        },
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        scope = {
+            "target": plan["target"],
+            "artifact_id": "art_header_1",
+            "localization_id": "loc_en",
+            "remote_id": "pl_1",
+            "observed_at": now_iso,
+            "evidence_reference": "receipts/placements-en.json",
+        }
+        observations = asc_observation_adapter.screenshot_observations(plan, asc_response, scope)
+        by_gate = {obs["gate"]: obs["facts"] for obs in observations}
+        self.assertEqual(by_gate["upload"], {"found": True, "source_checksum": md5_hex})
+        self.assertEqual(by_gate["processing"], {"processing_state": "COMPLETE"})
+        self.assertEqual(by_gate["media"], {"image_width": 3840, "image_height": 1646})
+
+    def test_asc_observation_adapter_handles_live_app_asset_library_placements_shape(self):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        plan = {
+            "id": "pub2",
+            "target": {"app_id": "6824233035", "version_id": "v1", "platform": "IOS", "bundle_id": "me.rbbtsn0w.KeyTales"},
+            "assets": [
+                {
+                    "path": "releases/r1/media/en-US/ios_product_page_header/07-store-header.png",
+                    "artifact_id": "art_h2",
+                    "role": "screenshot",
+                    "surface": "creative_assets",
+                    "placement_types": ["PRODUCT_PAGE_HEADER_ASSET"],
+                    "sha256": "b" * 64,
+                },
+                {
+                    "path": "releases/r1/media/en-US/ios_search_results/preview/app_preview.mp4",
+                    "artifact_id": "art_v2",
+                    "role": "preview",
+                    "surface": "creative_assets",
+                    "placement_types": ["APP_STORE_SEARCH_RESULTS_ASSET"],
+                    "sha256": "c" * 64,
+                    "poster_frame_time_code": "00:00:03:00",
+                },
+            ],
+        }
+        live_response = json.dumps(
+            {
+                "data": [
+                    {
+                        "type": "appAssetLibraryPlacements",
+                        "id": "pl_header_live",
+                        "attributes": {
+                            "placementType": "PRODUCT_PAGE_HEADER_ASSET",
+                            "mediaType": "IMAGE",
+                            "placementGroup": "DEFAULT_PROFILE",
+                            "state": "ACTIVE",
+                        },
+                        "relationships": {
+                            "image": {"data": {"type": "appAssetLibraryImages", "id": "img_live_1"}},
+                            "video": {"data": None},
+                        },
+                    },
+                    {
+                        "type": "appAssetLibraryPlacements",
+                        "id": "pl_search_live",
+                        "attributes": {
+                            "placementType": "APP_STORE_SEARCH_RESULTS_ASSET",
+                            "mediaType": "VIDEO",
+                            "placementGroup": "DEFAULT_PROFILE",
+                            "state": "ACTIVE",
+                        },
+                        "relationships": {
+                            "image": {"data": None},
+                            "video": {"data": {"type": "appAssetLibraryVideos", "id": "vid_live_1"}},
+                        },
+                    },
+                ],
+                "included": [
+                    {
+                        "type": "appAssetLibraryImages",
+                        "id": "img_live_1",
+                        "attributes": {
+                            "fileName": "07-store-header.png",
+                            "state": "PREPARE_FOR_SUBMISSION",
+                            "category": "CREATIVE_ASSETS",
+                            "imageAsset": {"width": 3840, "height": 1646},
+                        },
+                    },
+                    {
+                        "type": "appAssetLibraryVideos",
+                        "id": "vid_live_1",
+                        "attributes": {
+                            "fileName": "app_preview.mp4",
+                            "state": "PREPARE_FOR_SUBMISSION",
+                            "category": "CREATIVE_ASSETS",
+                            "previewFrameTimeCode": "00:00:03:00",
+                            "previewFrameImage": {
+                                "image": {"width": 1920, "height": 1280},
+                                "state": {"state": "COMPLETE"},
+                            },
+                        },
+                    },
+                ],
+                "links": {
+                    "self": "https://api.appstoreconnect.apple.com/v1/appStoreVersionLocalizations/1314810b-80ad-4250-8782-d64db5180510/placements"
+                },
+            }
+        ).encode("utf-8")
+
+        header_obs = asc_observation_adapter.screenshot_observations(
+            plan,
+            live_response,
+            {
+                "target": plan["target"],
+                "artifact_id": "art_h2",
+                "localization_id": "1314810b-80ad-4250-8782-d64db5180510",
+                "remote_id": "pl_header_live",
+                "observed_at": now_iso,
+                "evidence_reference": "receipts/live-placements.json",
+            },
+        )
+        h_gates = {o["gate"]: o["facts"] for o in header_obs}
+        self.assertEqual(h_gates["upload"], {"found": True})
+        self.assertEqual(h_gates["processing"], {"processing_state": "COMPLETE"})
+        self.assertEqual(h_gates["media"], {"image_width": 3840, "image_height": 1646})
+
+        vid_obs = asc_observation_adapter.preview_observations(
+            plan,
+            live_response,
+            {
+                "target": plan["target"],
+                "artifact_id": "art_v2",
+                "localization_id": "1314810b-80ad-4250-8782-d64db5180510",
+                "remote_id": "pl_search_live",
+                "observed_at": now_iso,
+                "evidence_reference": "receipts/live-placements.json",
+            },
+        )
+        v_gates = {o["gate"]: o["facts"] for o in vid_obs}
+        self.assertEqual(v_gates["upload"], {"found": True})
+        self.assertEqual(v_gates["processing"], {"processing_state": "COMPLETE"})
+        self.assertEqual(
+            v_gates["poster"],
+            {"poster_frame_time_code": "00:00:03:00", "poster_width": 1920, "poster_height": 1280},
+        )
+
+        with self.assertRaisesRegex(ValueError, "localization differs"):
+            asc_observation_adapter.screenshot_observations(
+                plan,
+                live_response,
+                {
+                    "target": plan["target"],
+                    "artifact_id": "art_h2",
+                    "localization_id": "wrong-loc-id",
+                    "remote_id": "pl_header_live",
+                    "observed_at": now_iso,
+                    "evidence_reference": "receipts/live-placements.json",
+                },
+            )
+
+    def test_export_publication_git_mode_emits_portable_creative_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir).resolve()
+            cfg = _base_config()
+            cfg["artifactPolicy"] = {"schema_version": 1, "mediaBudgetBytes": 524288000}
+            cfg["archivePolicy"] = {"schema_version": 1, "mediaMode": "git"}
+            (repo / "creative.config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "add", "creative.config.json"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "chore: initial config"], check=True, capture_output=True)
+
+            store = artifact_lifecycle.Lifecycle(repo, cfg)
+            run = store.start_run({"platform": "IOS", "version": "1.0.0"})
+            attempt = store.start_attempt(run["id"], "render", "test")
+            work = store.work_path(attempt["id"])
+            cap_file = work / "inputs" / "captures" / "source.png"
+            cap_file.parent.mkdir(parents=True, exist_ok=True)
+            cap_file.write_bytes(_make_rgb_png(1280, 720))
+            cap_in = store.register(attempt["id"], cap_file, "capture", logical_path="captures/source.png")
+            artifacts = []
+            for logical_path, w, h in (
+                ("en-US/iphone_6_9/01-hero.png", 1320, 2868),
+                ("en-US/iphone_6_9/02-sync.png", 1320, 2868),
+                ("en-US/ios_product_page_header/00-header.png", 3840, 1646),
+                ("en-US/ios_search_results/00-search.png", 3840, 2560),
+            ):
+                out_file = work / logical_path
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(_make_rgb_png(w, h))
+                artifacts.append(
+                    store.register(attempt["id"], out_file, "screenshot", inputs=[cap_in["id"]], logical_path=logical_path)
+                )
+            store.finish_attempt(attempt["id"], "succeeded")
+
+            cand = store.select(run["id"], [a["id"] for a in artifacts])
+            val = store.validate_candidate(cand["id"])
+            self.assertEqual(val["status"], "PASS", val["errors"])
+            d_app = store.approve_design(cand["id"], val["id"], "owner", "msg:design")
+            delivery = store.seal(cand["id"], val["id"], d_app["id"])
+
+            subprocess.run(["git", "-C", str(repo), "add", "creative-releases"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "chore: commit sealed delivery"], check=True, capture_output=True)
+            commit = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            target = {"app_id": "6824233035", "bundle_id": cfg["project"]["bundleId"], "version_id": "ios-v1", "platform": "IOS"}
+            plan = store.plan_publication(delivery["id"], commit, target)
+            exported = store.export_publication(plan["id"], write=True)
+
+            cm_path = Path(exported["creative_manifest_path"])
+            self.assertTrue(cm_path.is_file())
+            manifest = json.loads(cm_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schemaVersion"], 1)
+            self.assertEqual(
+                {entry["placementType"] for entry in manifest["entries"]},
+                {"PRODUCT_PAGE_HEADER_ASSET", "APP_STORE_SEARCH_RESULTS_ASSET"},
+            )
+            for entry in manifest["entries"]:
+                self.assertFalse(Path(entry["file"]).is_absolute(), entry["file"])
+                resolved = (cm_path.parent / entry["file"]).resolve()
+                self.assertTrue(resolved.is_file(), f"Missing manifest target: {resolved}")
+                expected_name = Path(entry["file"]).name
+                sealed_match = next(Path(delivery["local_path"]).rglob(expected_name))
+                self.assertEqual(resolved.read_bytes(), sealed_match.read_bytes())
+
+            # Second write must remain idempotent
+            exported_again = store.export_publication(plan["id"], write=True)
+            self.assertEqual(exported_again["creative_manifest_path"], str(cm_path))
+
+    def test_video_engine_creative_60fps_blur_pad_and_cover_no_black_bars(self):
+        ffmpeg = shutil.which("ffmpeg")
+        ffprobe = shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            self.skipTest("ffmpeg and ffprobe required")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir).resolve()
+            src_vid = repo / "captures" / "wide_60fps.mp4"
+            _encode_test_mp4(src_vid, 1280, 590, 60, 6.0, with_audio=False, color="#3388CC")
+
+            for mode_name, extra_cfg in (("default_blur_pad", {}), ("cover", {"fitMode": "cover"})):
+                cfg = _base_config()
+                cfg["targets"] = ["iphone_6_9", "ios_search_results"]
+                cfg["cards"] = [c for c in cfg["cards"] if c.get("targets") != ["ios_product_page_header"]]
+                cfg["previewVideo"] = {
+                    "targets": {
+                        "ios_search_results": {
+                            "enabled": True,
+                            "source": "captures/wide_60fps.mp4",
+                            "fps": 60,
+                            "duration": 6,
+                            "width": 1920,
+                            "height": 1280,
+                            "posterFrameTimeCode": "00:00:02:00",
+                            **extra_cfg,
+                        }
+                    }
+                }
+                cfg_path = repo / f"creative.{mode_name}.json"
+                cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+                out_dir = repo / f"artifacts_{mode_name}"
+                (out_dir / "en-US" / "iphone_6_9").mkdir(parents=True)
+                (out_dir / "en-US" / "ios_search_results").mkdir(parents=True)
+                (out_dir / "en-US" / "iphone_6_9" / "01-hero.png").write_bytes(_make_rgb_png(1320, 2868))
+                (out_dir / "en-US" / "iphone_6_9" / "02-sync.png").write_bytes(_make_rgb_png(1320, 2868))
+                (out_dir / "en-US" / "ios_search_results" / "00-search.png").write_bytes(_make_rgb_png(3840, 2560))
+
+                result = video_engine.produce_preview_from_config(repo, config_path=cfg_path, output_dir=out_dir)
+                out_mp4 = Path(result["path"])
+                self.assertTrue(out_mp4.is_file())
+
+                probe = video_engine.probe_video(out_mp4)
+                v_stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+                self.assertEqual(v_stream["codec_name"], "h264")
+                self.assertEqual((v_stream["width"], v_stream["height"]), (1920, 1280))
+                self.assertEqual(v_stream["r_frame_rate"], "60/1")
+
+                # Verify top margin pixel (960, 10) is NOT solid black letterboxing
+                pix = subprocess.run(
+                    [
+                        ffmpeg,
+                        "-hide_banner",
+                        "-nostdin",
+                        "-v",
+                        "error",
+                        "-i",
+                        str(out_mp4),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "format=rgb24,crop=1:1:960:10",
+                        "-f",
+                        "rawvideo",
+                        "-pix_fmt",
+                        "rgb24",
+                        "-",
+                    ],
+                    check=True,
+                    capture_output=True,
+                ).stdout
+                self.assertEqual(len(pix), 3)
+                self.assertGreater(sum(pix), 30, f"Unexpected black bar in {mode_name} output: rgb={list(pix)}")
+
+                val = validator.run_validation(repo, cfg_path, out_dir)
+                self.assertEqual(val["status"], "PASS", val["errors"])
+
+    def test_companion_generator_includes_crop_preview_for_creative_targets(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo = Path(tmp_dir).resolve()
+            cfg = _base_config()
+            cfg_path = repo / "creative.config.json"
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            out_html = repo / "companion.html"
+
+            res = companion_generator.generate_companion(
+                repo,
+                config_path=cfg_path,
+                output_path=out_html,
+                target="ios_product_page_header",
+                locale="en-US",
+            )
+            self.assertEqual(res["status"], "ok")
+            html_text = out_html.read_text(encoding="utf-8")
+            self.assertIn('data-safe-area="true"', html_text)
+            for mode in ("iphone_portrait", "iphone_landscape", "ipad"):
+                self.assertIn(f'data-crop-mode="{mode}"', html_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

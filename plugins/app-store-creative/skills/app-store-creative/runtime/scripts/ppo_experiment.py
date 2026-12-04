@@ -417,12 +417,21 @@ def compile_ppo_handoff(
             directory = Path(treat['delivery_path'] or '<DELIVERY_PATH>') / 'media' / loc
             upload = "asc product-pages experiments treatments localizations screenshot-sets upload --localization-id '<LOCALIZATION_ID>'"
             if normalized_platform == 'IOS':
-                from asc_display_types import APP_CLIP_TARGETS, asc_upload_spec
+                from asc_display_types import (
+                    APP_CLIP_TARGETS,
+                    IOS_CREATIVE_ASSET_TARGETS,
+                    IOS_CREATIVE_PLACEMENT_TYPES,
+                    asc_upload_spec,
+                )
                 effective_method = plat_cfg.get('uploadMethod') or publishing.get('uploadMethod')
-                targets = policy['targets'] if policy else [
-                    key for key in IOS_SCREENSHOT_TYPES
-                    if key not in APP_CLIP_TARGETS and (directory / key).is_dir()
-                ]
+                targets = (
+                    [t for t in policy['targets'] if t in IOS_SCREENSHOT_TYPES]
+                    if policy
+                    else [
+                        key for key in IOS_SCREENSHOT_TYPES
+                        if key not in APP_CLIP_TARGETS and (directory / key).is_dir()
+                    ]
+                )
                 for target in targets:
                     if target in APP_CLIP_TARGETS:
                         continue
@@ -432,6 +441,31 @@ def compile_ppo_handoff(
                     asc_commands.append(
                         f"{upload}{flag_str} --device-type {IOS_SCREENSHOT_TYPES[target]} --path {shlex.quote(str(directory / target))}"
                     )
+                creative_targets = (
+                    [t for t in policy['targets'] if t in IOS_CREATIVE_ASSET_TARGETS]
+                    if policy
+                    else [
+                        key for key in ('ios_product_page_header', 'ios_search_results', 'ios_header_search_universal')
+                        if (directory / key).is_dir()
+                    ]
+                )
+                for c_target in creative_targets:
+                    c_dir = directory / c_target
+                    vid_file = c_dir / 'preview' / 'app_preview.mp4'
+                    png_files = sorted(c_dir.glob('*.png')) if c_dir.is_dir() else []
+                    has_vid = vid_file.is_file()
+                    chosen_file = vid_file if has_vid else (png_files[0] if png_files else c_dir / '<CREATIVE_ASSET.png>')
+                    media_subcmd = 'videos' if has_vid else 'images'
+                    media_flag = '--video-id' if has_vid else '--image-id'
+                    asc_commands.append(
+                        f"asc asset-library {media_subcmd} upload --library-id '<LIBRARY_ID>' --file {shlex.quote(str(chosen_file))}"
+                    )
+                    for placement_type in IOS_CREATIVE_PLACEMENT_TYPES[c_target]:
+                        asc_commands.append(
+                            "asc product-pages experiments treatments localizations placements create "
+                            f"--localization-id '<LOCALIZATION_ID>' {media_flag} '<ASSET_ID>' "
+                            f"--placement-type {placement_type}"
+                        )
             else:
                 asc_commands.append(f"{upload} --path {shlex.quote(str(directory))}")
 

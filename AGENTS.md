@@ -103,7 +103,12 @@ When modifying Studio components (`plugins/app-store-creative/studio/`):
 
 ### DeviceFrame Authenticity
 - Framed device captures in `DeviceFrame.tsx` must render a two-layer bezel (outer chassis + opaque black inner display bezel) using `object-contain`, with zero synthetic status-bar, Dynamic Island, notch, or home-indicator overlays stacked over real captures.
-- Non-device surfaces such as `app_clip_header` must render at their exact physical aspect ratio (`3:2`, zero crop) without phone bezels, and every registered target family (including `watch_ultra`) must map to an explicit chassis rather than falling through to a phone bezel.
+- Non-device surfaces such as `app_clip_header`, `ios_product_page_header`, `ios_search_results`, and `ios_header_search_universal` must render at their exact physical aspect ratio (zero crop) without phone bezels, and every registered target family (including `watch_ultra`) must map to an explicit chassis rather than falling through to a phone bezel.
+
+### iOS Header & Search Results (`CREATIVE_ASSETS`) Invariants
+- **Single-Slot Explicit Binding (`maxCount=1`)**: `ios_product_page_header` (`3840x1646` @ `2.0x`), `ios_search_results` (`3840x2560` @ `4.0x`, validator accepts `1920x1280`–`3840x2560` at `3:2`), and `ios_header_search_universal` (`5244x2950` @ `2.0x`, static PNG only) are strictly iOS-only and require explicit `card.targets` membership (`maxCount=1` per target). Never allow unscoped screenshot deck cards to spill into Header/Search targets, and forbid combining `ios_header_search_universal` with dedicated Header/Search targets.
+- **Art Safe Area & Copy Compliance**: Interactive Studio/Companion overlays render `[data-safe-area="true"]` guides (hidden during export), and both Studio `layoutReview` and Python `validator.py` reject pricing/discounts, external URLs, competing platform references, and unverified ranking claims.
+- **Asset Library Observation Schema**: `asc_observation_adapter.creative_asset_facts()` normalizes live `appAssetLibraryPlacements` / `appAssetPlacements` responses (extracting localization identity from `links.self` when absent from relationships, mapping Asset Library lifecycle states, and unwrapping nested `previewFrameImage.image` dimensions).
 
 ### Local Plugin Verification Sync
 - When validating uncommitted plugin changes locally against a consuming repository, sync `plugins/app-store-creative/skills/` into the installed plugin cache directories (`~/.agents/plugins/...` and `~/.gemini/config/plugins/...`) before running end-to-end checks.

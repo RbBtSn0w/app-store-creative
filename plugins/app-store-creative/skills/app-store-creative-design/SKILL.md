@@ -48,6 +48,12 @@ alternate composition across the deck. Other layouts keep their existing frames.
 - Never render synthetic Dynamic Island, notch, status-bar, or home-indicator overlays on top of real simulator or device screenshots.
 - For `app_clip_header` (`1800x1200`), render at an exact `3:2` aspect ratio with zero cropping and no device bezel.
 
+### 1b. iOS Header (`21:9`) & Search Results (`3:2`) Safe-Area Composition
+- **Product Page Header (`ios_product_page_header`, `3840x1646`)**: Wide brand billboard above app name and screenshots. Use `header_billboard` layout and keep all key copy, faces/characters, and UI focal points strictly inside the central Art Safe Area (`x:1097–2743, y:493–1154`, `1646x661 px`) so nothing clips across portrait, landscape, or iPad viewports.
+- **Search Results (`ios_search_results`, `3840x2560`, 3:2)**: Thumb-stopper card in App Store search feeds. Use `search_showcase` layout and keep core proposition and primary UI inside `x:836–3004, y:765–1795` (`2168x1030 px`), assuming muted looping playback when video is enabled.
+- **Universal (`ios_header_search_universal`, `5244x2950`, 16:9 PNG only)**: Keep all focal content inside the tight central `1402x962 px` box (`x:1921–3323, y:660–1622`) with rich atmospheric background extending to the edges.
+- Render creative showcase captures borderless with `object-contain` and zero alpha channel; avoid prices, discounts, URLs, or competitor logos.
+
 ### 2. 3D Perspective, Spatial Dynamics, and Layout Rhythms
 
 Never output flat, zero-offset default cards when generating or recommending creative

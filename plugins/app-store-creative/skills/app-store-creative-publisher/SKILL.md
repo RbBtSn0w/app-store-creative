@@ -125,6 +125,17 @@ When an experiment is defined in `creative.config.json` and treatment deliveries
   - **iPhone Duo (`IPHONE_DUO`)**: All 4 Duo targets (`iphone_duo_outer`, `iphone_duo_outer_landscape`, `iphone_duo_inner`, `iphone_duo_inner_landscape`) default to Asset Library placement group `IPHONE_DUO_PROFILE` (`--asset-library --placement-group IPHONE_DUO_PROFILE`). Outer and inner Duo screenshots share the 10-screenshot `IPHONE_DUO` slot (and 3-video `IPHONE_DUO_PROFILE` preview limit) per localization. Note: Apple's `IPHONE_DUO_PROFILE` App Preview specs (`1920x886` / `886x1920`) match standard Dynamic Island / Face ID iPhones; reuse the full-bleed iPhone preview asset rather than shipping a letterboxed `1398x2034` outer recording.
   - **App Clip Header (`app_clip_header`)**: Upload 1800x1200 RGB header cards via `asc app-clips header-images create --localization-id <LOC_ID> --file <FILE>` (not `asc screenshots upload`).
 
+### 6. iOS Header & Search Results (`CREATIVE_ASSETS`, `creative-assets.manifest.json`)
+- When a sealed iOS delivery includes `ios_product_page_header`, `ios_search_results`, or `ios_header_search_universal`, `publication export --confirm` emits `creative-assets.manifest.json` (`schemaVersion: 1`) prioritizing produced `preview/app_preview.mp4` (5–30s, 30/60fps) over static PNG, and mapping `ios_header_search_universal` (`5244x2950`) once to both `PRODUCT_PAGE_HEADER_ASSET` and `APP_STORE_SEARCH_RESULTS_ASSET`.
+- **Preflight & Versioned Apply**:
+  ```sh
+  asc asset-library manifest plan --app <APP_ID> --version-id <VERSION_ID> --manifest creative-assets.manifest.json --output json
+  asc asset-library manifest apply --app <APP_ID> --version-id <VERSION_ID> --manifest creative-assets.manifest.json --journal creative-assets.receipt.json --confirm
+  ```
+- **Binary-Decoupled Ops Hot-Swap (after an approved app version exists)**:
+  Upload new `CREATIVE_ASSETS` media (`asc asset-library images upload` / `videos upload`), swap the localization placement atomically (`asc localizations placements swap --localization-id <LOC_ID> (--image-id|--video-id) <ASSET_ID> --placement-type PRODUCT_PAGE_HEADER_ASSET|APP_STORE_SEARCH_RESULTS_ASSET --placement-id <OLD_PLACEMENT_ID> --confirm`), and submit the asset alone (`asc review items-add --submission <SUBMISSION_ID> --item-type appAssetLibraryImages|appAssetLibraryVideos --item-id <ASSET_ID>`).
+- **CPP & PPO Placements**: Custom Product Pages and PPO treatments assign Header/Search assets via `asc product-pages custom-pages localizations placements create` and `asc product-pages experiments treatments localizations placements create` (`DEFAULT_PROFILE`). Read back placements with `asc localizations placements list --localization-id <LOC_ID> --include image,video --output json` and normalize via `publication normalize-asc-screenshots` / `normalize-asc-preview`.
+
 
 
 ## Custom product page handoff

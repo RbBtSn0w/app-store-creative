@@ -91,4 +91,19 @@ describe('landscape, iPhone Duo, and App Clip device frames', () => {
     const p55Land = renderToStaticMarkup(<DeviceFrame target="iphone_5_5_landscape" screenshot="/p55-land.png" />);
     expect(p55Land).toContain('w-[468px] h-[272px]');
   });
+
+  it('renders borderless zero-crop showcase surfaces for iOS Header and Search creative placements', () => {
+    const header = renderToStaticMarkup(<DeviceFrame target="ios_product_page_header" screenshot="/hero.png" maxWidth={420} maxHeight={220} />);
+    expect(header).toContain('data-device-family="creative_header"');
+    expect(header).toContain('object-contain');
+    expect(header).toContain('/hero.png');
+
+    const search = renderToStaticMarkup(<DeviceFrame target="ios_search_results" screenshot="/search.png" maxWidth={360} maxHeight={180} />);
+    expect(search).toContain('data-device-family="creative_search"');
+    expect(search).toContain('object-contain');
+
+    const univ = renderToStaticMarkup(<DeviceFrame target="ios_header_search_universal" screenshot="/univ.png" maxWidth={400} maxHeight={225} />);
+    expect(univ).toContain('data-device-family="creative_universal"');
+    expect(univ).toContain('object-contain');
+  });
 });

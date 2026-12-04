@@ -136,7 +136,11 @@ def handoff(root, plan, observation):
                   decision=plan['decision'], operations=[])
     if plan['decision'] in ('reusePage', 'reuseDefault'):
         return {**result, 'phase': 'reuse', 'url': plan['url']}
-    from asc_display_types import IOS_SCREENSHOT_TYPES
+    from asc_display_types import (
+        IOS_CREATIVE_ASSET_TARGETS,
+        IOS_CREATIVE_PLACEMENT_TYPES,
+        IOS_SCREENSHOT_TYPES,
+    )
     brief, _, stock = [read(inside(root, p)) for p in plan['sources']]
     obs = status(root, plan['campaignKey'], brief, observation)
     ops = result['operations']
@@ -197,13 +201,33 @@ def handoff(root, plan, observation):
             if not isinstance(existing, list) or any(not isinstance(v, str) for v in existing):
                 raise ValueError('Expected observed media digests in display order')
             if [a['sha256'] for a in assets] != existing:
-                set_ids = loc.get('setIds', {}).get(row['target'], {})
+                is_creative_target = row['target'] in IOS_CREATIVE_ASSET_TARGETS
+                set_ids = (
+                    loc.get('placementIds', {}).get(row['target'])
+                    if is_creative_target and isinstance(loc.get('placementIds'), dict)
+                    else None
+                ) or loc.get('setIds', {}).get(row['target'], {})
                 if existing and not set_ids and obs['reviewState'] != 'APPROVED':
                     raise ValueError('Resolve existing remote media set IDs before replacement')
-                add('reconcileMedia', {**scope, 'target': row['target'], 'ordered_assets': assets,
-                                       'display_type': IOS_SCREENSHOT_TYPES[row['target']], 'set_ids': set_ids,
-                                       'plan_digest': plan['planDigest']},
-                    {'before': existing, 'after': assets})
+                if is_creative_target:
+                    placement_types = list(IOS_CREATIVE_PLACEMENT_TYPES[row['target']])
+                    add('reconcileMedia', {**scope, 'target': row['target'], 'ordered_assets': assets,
+                                           'display_type': 'CREATIVE_ASSETS',
+                                           'placement_types': placement_types,
+                                           'placement_group': 'DEFAULT_PROFILE',
+                                           'set_ids': set_ids,
+                                           'command_hint': (
+                                               f"asc product-pages custom-pages localizations placements create "
+                                               f"--localization-id {loc['localizationId']} "
+                                               f"--placement-type {placement_types[0]}"
+                                           ),
+                                           'plan_digest': plan['planDigest']},
+                        {'before': existing, 'after': assets})
+                else:
+                    add('reconcileMedia', {**scope, 'target': row['target'], 'ordered_assets': assets,
+                                           'display_type': IOS_SCREENSHOT_TYPES[row['target']], 'set_ids': set_ids,
+                                           'plan_digest': plan['planDigest']},
+                        {'before': existing, 'after': assets})
             else:
                 for asset in assets:
                     gates = loc.get('readiness', {}).get(row['target'], {}).get(asset['sha256'], {})

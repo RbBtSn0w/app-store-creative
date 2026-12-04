@@ -74,9 +74,20 @@ def preflight(config, experiment):
         if (not isinstance(items, list) or not items or any(component(item) not in available for item in items)
                 or len(set(items)) != len(items)):
             raise ValueError(f"policy.{key} must be a nonempty unique subset of the project")
+    from asc_display_types import IOS_CREATIVE_ASSET_TARGETS
     from export_engine import TARGET_SPECS
-    if any(item not in TARGET_SPECS or not item.startswith(('iphone_', 'ipad_')) for item in policy['targets']):
-        raise ValueError('PPO screenshot policy requires iPhone or iPad targets')
+    if any(
+        item not in TARGET_SPECS
+        or not (item.startswith(('iphone_', 'ipad_')) or item in IOS_CREATIVE_ASSET_TARGETS)
+        for item in policy['targets']
+    ):
+        raise ValueError('PPO screenshot policy requires iPhone, iPad, or iOS Header/Search targets')
+    if 'ios_header_search_universal' in policy['targets'] and (
+        'ios_product_page_header' in policy['targets'] or 'ios_search_results' in policy['targets']
+    ):
+        raise ValueError(
+            "PPO policy cannot combine 'ios_header_search_universal' with dedicated header or search targets"
+        )
     if not isinstance(policy.get('testedChange'), str) or not policy['testedChange'].strip():
         raise ValueError('Provide policy.testedChange')
     threshold = policy.get('minRelativeLiftPct')
