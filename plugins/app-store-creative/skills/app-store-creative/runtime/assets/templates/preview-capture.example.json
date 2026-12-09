@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "variant": "en-US/mac_16_10",
+  "sourceRevision": "verified-build-id",
+  "application": {
+    "bundleId": "example.preview",
+    "width": 2560,
+    "height": 1600,
+    "fps": 30
+  },
+  "tasks": [
+    {
+      "shot": "copy",
+      "fixture": "saved-selection-v1",
+      "ready": "selection-ready",
+      "outcome": "copied-confirmation-visible",
+      "actionTimeoutMs": 5000,
+      "steps": [
+        {
+          "id": "open-preview",
+          "action": "Open the preview for the saved selection.",
+          "checkpoint": "selection-preview-visible",
+          "visibleResult": "The preview contains the saved selection.",
+          "holdMs": 700
+        },
+        {
+          "id": "copy-question",
+          "action": "Copy the question from the preview.",
+          "checkpoint": "copied-confirmation-visible",
+          "visibleResult": "The app displays its copy confirmation.",
+          "holdMs": 0
+        }
+      ]
+    }
+  ]
+}

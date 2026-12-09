@@ -69,6 +69,16 @@ def check_remote_target(target, delivery, config=None):
 
 
 def _resolve_poster_time_code(asset_path, config):
+    if config.get('previewStory'):
+        import video_engine
+        from preview_story import plan_for_entry
+        entry = next((item for item in video_engine.resolve_preview_entries(config)
+                      if 'media/' + item['logical_path'] == asset_path), None)
+        if entry:
+            plan = plan_for_entry(config, entry)
+            if plan:
+                seconds, frames = divmod(plan['posterFrame'], plan['fps'])
+                return f'00:00:{seconds:02d}:{frames:02d}'
     time_code = config.get('previewVideo', {}).get('posterFrameTimeCode')
     parts = asset_path.split('/')
     # Check target-scoped preview path: media/<locale>/<target>/preview/app_preview.mp4

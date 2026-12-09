@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "preview-capture.v1.schema.json",
+  "title": "App Preview Capture Specification v1",
+  "type": "object",
+  "required": ["schemaVersion", "variant", "sourceRevision", "application", "tasks"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "variant": {"type": "string", "pattern": "^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$"},
+    "sourceRevision": {"$ref": "#/$defs/id"},
+    "application": {
+      "type": "object",
+      "required": ["bundleId", "width", "height", "fps"],
+      "additionalProperties": false,
+      "properties": {
+        "bundleId": {"type": "string", "pattern": "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$"},
+        "width": {"$ref": "#/$defs/dimension"},
+        "height": {"$ref": "#/$defs/dimension"},
+        "fps": {"type": "integer", "minimum": 1, "maximum": 60}
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "required": ["shot", "fixture", "ready", "outcome", "actionTimeoutMs"],
+        "additionalProperties": false,
+        "properties": {
+          "shot": {"$ref": "#/$defs/id"},
+          "fixture": {"$ref": "#/$defs/id"},
+          "ready": {"$ref": "#/$defs/id"},
+          "outcome": {"$ref": "#/$defs/id"},
+          "actionTimeoutMs": {"type": "integer", "minimum": 500, "maximum": 120000},
+          "finishOnFrameCue": {"type": "boolean"},
+          "editPlan": {"$ref": "#/$defs/editPlan"},
+          "steps": {
+            "type": "array", "minItems": 1, "maxItems": 24,
+            "items": {
+              "type": "object",
+              "required": ["id", "action", "checkpoint", "visibleResult", "holdMs"],
+              "additionalProperties": false,
+              "properties": {
+                "id": {"$ref": "#/$defs/id"},
+                "action": {"type": "string", "minLength": 1, "maxLength": 400},
+                "checkpoint": {"$ref": "#/$defs/id"},
+                "visibleResult": {"type": "string", "minLength": 1, "maxLength": 400},
+                "holdMs": {"type": "integer", "minimum": 0, "maximum": 120000},
+                "frameCues": {
+                  "type": "array", "minItems": 1, "maxItems": 4,
+                  "items": {"$ref": "#/$defs/frameCue"}
+                }
+              }
+            }
+          },
+          "after": {
+            "type": "array", "maxItems": 24, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}
+          },
+          "sourceInputs": {
+            "type": "array", "maxItems": 64,
+            "items": {"type": "string", "minLength": 1, "maxLength": 400}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "dimension": {"type": "integer", "minimum": 2, "maximum": 7680, "multipleOf": 2},
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "editPlan": {
+      "type": "object",
+      "required": ["durationMs"],
+      "oneOf": [
+        {"required": ["shots"], "not": {"anyOf": [{"required": ["strategy"]}, {"required": ["brief"]}]}},
+        {"required": ["strategy", "brief"], "not": {"anyOf": [
+          {"required": ["shots"]}, {"required": ["continuous"]}, {"required": ["camera"]}
+        ]}}
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "durationMs": {"type": "integer", "minimum": 15000, "maximum": 30000},
+        "strategy": {"const": "evidence"},
+        "brief": {"type": "string", "minLength": 1, "maxLength": 1200},
+        "continuous": {"type": "boolean", "description": "Require contiguous source coverage for all cuts."},
+        "camera": {
+          "description": "Shared camera poses in output milliseconds and decoded source pixels.",
+          "type": "array", "minItems": 1, "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["atMs", "center", "zoom"],
+            "additionalProperties": false,
+            "properties": {
+              "atMs": {"type": "integer", "minimum": 0, "maximum": 29999},
+              "center": {"type": "array", "minItems": 2, "maxItems": 2,
+                         "items": {"type": "integer", "minimum": 0, "maximum": 7679}},
+              "zoom": {"type": "number", "minimum": 1, "maximum": 2.5}
+            }
+          }
+        },
+        "shots": {
+          "type": "array", "minItems": 1, "maxItems": 24,
+          "items": {
+            "type": "object",
+            "required": ["step", "durationMs", "leadMs", "coverage"],
+            "additionalProperties": false,
+            "properties": {
+              "step": {"$ref": "#/$defs/id"},
+              "durationMs": {"type": "integer", "minimum": 1, "maximum": 30000},
+              "leadMs": {"type": "integer", "minimum": 34, "maximum": 30000},
+              "coverage": {"type": "string", "minLength": 1, "maxLength": 400},
+              "captionWindow": {
+                "type": "object",
+                "required": ["startMs", "endMs"],
+                "additionalProperties": false,
+                "properties": {
+                  "startMs": {"type": "integer", "minimum": 0, "maximum": 29999},
+                  "endMs": {"type": "integer", "minimum": 1, "maximum": 30000}
+                }
+              },
+              "contextRegions": {
+                "type": "array", "maxItems": 4, "items": {"$ref": "#/$defs/region"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "region": {
+      "type": "array", "minItems": 4, "maxItems": 4,
+      "items": {"type": "integer", "minimum": 0, "maximum": 7680}
+    },
+    "frameCue": {
+      "type": "object",
+      "required": ["region", "before", "after", "reference"],
+      "additionalProperties": false,
+      "properties": {
+        "region": {"$ref": "#/$defs/region"},
+        "before": {"type": "string", "minLength": 684, "maxLength": 684, "contentEncoding": "base64"},
+        "after": {"type": "string", "minLength": 684, "maxLength": 684, "contentEncoding": "base64"},
+        "reference": {
+          "type": "object",
+          "required": ["sha256", "beforeMs", "afterMs"],
+          "additionalProperties": false,
+          "properties": {
+            "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "beforeMs": {"type": "integer", "minimum": 0},
+            "afterMs": {"type": "integer", "minimum": 1}
+          }
+        }
+      }
+    }
+  }
+}

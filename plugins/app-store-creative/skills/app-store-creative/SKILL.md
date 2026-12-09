@@ -52,6 +52,12 @@ Never upload from CI or submit a version for review. The official ASC plugin per
 
 ## Release input review
 
+For video, define the visible result of each task and share one story across
+language and device bindings. Check the capture plan for reusable takes, route
+static results to screenshots, and prepare the actual app state before opening a
+recorder. The [story workflow](../app-store-preview-producer/references/story-workflow.md)
+covers task-led acquisition, decoded frame evidence, and local draft review.
+
 Before producing a release candidate for approval, enable `studio.requireExportEvidence` in the reviewed project configuration. Use the strict input and rendering evidence checks for every target and locale. A permissive exploratory export does not establish that localized capture assignments or rendering evidence have been reviewed.
 
 For nondefault locales, assign real localized captures or record an explicit reviewed `inheritDefault` decision. Do not mark UI localization complete from translated headlines. Never reuse already composed store images as raw captures. If required inputs are unavailable, report the exact blocked locale/scene and retain exploratory attempts separately from approved delivery revisions.

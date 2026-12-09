@@ -407,6 +407,13 @@ def check_config(config):
         )
     if 'previewVideo' in config:
         _check_preview_video_obj(config['previewVideo'], 'previewVideo', declared_targets, project_locales)
+    if 'previewStory' in config:
+        from preview_story import validate_story
+        from video_engine import resolve_preview_entries
+        validate_story(config['previewStory'])
+        declared = {entry['key'] for entry in resolve_preview_entries(config) if entry['mode'] == 'target'}
+        if set(config['previewStory']['variants']) - declared:
+            raise ValueError('Every story variant must match an enabled locale and device preview entry')
     for locale, loc_cards in config.get('localizations', {}).items():
         if isinstance(loc_cards, dict) and 'previewVideo' in loc_cards:
             _check_preview_video_obj(

@@ -6,6 +6,8 @@ Use ScreenCaptureKit for macOS, `xcrun simctl io <device> recordVideo` for Simul
 
 Capture clean handles around each action. Avoid sensitive data, unrelated system chrome, notifications, permission prompts, cursor/tap indicators, and nondeterministic loading unless explicitly part of the storyboard.
 
+Use the [story capture plan](story-workflow.md#record-a-planned-task) to resolve existing evidence before opening a recorder. Prepare the exact fixture externally. The native shot executor starts on the approved window and holds the observed result before finalizing a short take.
+
 ## Edit and encode
 
 Treat the reviewed project configuration and immutable run snapshot as the authority for orientation, dimensions, duration, frame rate, codec, container, audio, and localization variants. Use `ffmpeg` or the declared editor reproducibly. Decorative titles and transitions must not imply behavior the app does not provide.

@@ -408,6 +408,7 @@ export interface CreativeConfig {
       addSilentTrackIfMissing?: boolean;
     };
   };
+  previewStory?: unknown;
   localizations?: Record<string, Record<string, LocalizedCard | LocalePreviewConfig> & { previewVideo?: LocalePreviewConfig }>;
   studio?: { requireExportEvidence?: boolean; openings?: [OpeningProposal, OpeningProposal] };
 }

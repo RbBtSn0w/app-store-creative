@@ -414,7 +414,9 @@ class Lifecycle(DeliveryOperations, PublicationOperations, RetentionOperations, 
         if not artifacts or len(set(artifacts)) != len(artifacts):
             raise ValueError('Candidate requires unique ordered artifacts')
         with self.transaction():
-            self._run(run_id)
+            run = self._run(run_id)
+            if run.get('target', {}).get('purpose') == 'preview-draft':
+                raise ValueError('A review draft requires a separate managed export before candidate selection')
             for identity in artifacts:
                 data = self.verify_artifact(identity)
                 if data['run_id'] != run_id or data['partial']:

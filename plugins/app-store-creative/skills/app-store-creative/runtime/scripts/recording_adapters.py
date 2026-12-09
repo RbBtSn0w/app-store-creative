@@ -61,6 +61,15 @@ def validate_native_recording_probe(plan: dict, probe: dict) -> None:
     _validate_recording_probe(plan, probe, native=True)
 
 
+def controlled_recording_plan(plan, completion):
+    if (not isinstance(completion, dict) or set(completion) != {"duration", "stop_reason"}
+            or completion["stop_reason"] not in ("requested", "deadline")
+            or type(completion["duration"]) not in (float, int)
+            or not 0 < completion["duration"] <= plan["duration"]):
+        raise RecordingContractError("Controlled recording has invalid stop evidence")
+    return {**plan, "duration": completion["duration"]}
+
+
 def _validate_recording_probe(plan: dict, probe: dict, *, native: bool) -> None:
     """Allow bounded timestamp rounding while rejecting truncated or mismatched takes."""
     import math

@@ -53,6 +53,8 @@ def add_commands(subparsers):
     poster.add_argument('--owner', required=True)
     poster.add_argument('--retry-of')
     poster.add_argument('--confirm', choices=['EXTRACT'], required=True)
+    from preview_story_commands import add_commands as add_preview_commands
+    add_preview_commands(preview)
     storage = group('storage')
     relocate_config = storage.add_parser('relocate-configuration')
     relocate_config.add_argument('--destination', type=Path, required=True)
@@ -384,6 +386,9 @@ def execute(args):
     root = args.repo.resolve()
     def local(path):
         return path.resolve() if path.is_absolute() else (root / path).resolve()
+    if args.command == 'preview' and args.action not in ('record', 'produce', 'poster'):
+        from preview_story_commands import execute as review
+        return review(root, args)
     if args.command == 'archive' and args.action == 'retrieve-evidence':
         from remote_observations import retrieve_observation_evidence
         return retrieve_observation_evidence(local(args.path), args.expected_sha256,
@@ -446,8 +451,10 @@ def execute(args):
     if args.command == 'preview':
         if args.action == 'record':
             from managed_recording import record
-            return record(core, args.run_id, args.bundle_id, args.window_id, args.duration,
-                          args.width, args.height, args.fps, args.logical_path, args.owner)
+            from preview_render_cache import entry, fingerprint
+            with entry(core.paths.cache, 'recording', fingerprint([args.bundle_id, args.window_id])):
+                return record(core, args.run_id, args.bundle_id, args.window_id, args.duration,
+                              args.width, args.height, args.fps, args.logical_path, args.owner)
         if args.action == 'poster':
             from managed_poster import produce
             return produce(core, args.run_id, args.preview_id, args.timestamp, args.owner, retry_of=args.retry_of)

@@ -13,11 +13,6 @@ import studio_contract as contract
 import video_engine
 
 
-def _effective_previews(config, locales=None, targets=None):
-    """Return the merged previewVideo declarations enabled for the selected targets and locales."""
-    return [entry["config"] for entry in video_engine.resolve_preview_entries(config, targets=targets, locales=locales)]
-
-
 def produce(root, config_path=None, targets=None, locales=None, with_video=False,
             progress=None, expected_revision=None, experiment_provenance=None,
             require_declared_video=False, expected_screenshots=None, platform=None):
@@ -31,14 +26,21 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
     resolved_platform, active_targets, version, _ = contract.resolve_platform_scope(
         config, platform=platform, targets=targets
     )
-    effective_pvs = _effective_previews(config, locales, targets=active_targets)
+    preview_entries = video_engine.resolve_preview_entries(config, targets=active_targets, locales=locales)
+    effective_pvs = [entry['config'] for entry in preview_entries]
+    story_plans = {}
     if require_declared_video and effective_pvs and not with_video:
         raise ValueError(f'{cfg.name} enables previewVideo; rerun export with --with-video '
                          '(or set previewVideo.enabled to false) so the declared preview is produced')
     if with_video:
         from managed_poster import timestamp_from_time_code
-        for epv in effective_pvs:
-            if epv.get('posterRequired'):
+        from preview_story import plan_for_entry
+        for entry in preview_entries:
+            epv = entry['config']
+            plan = plan_for_entry(config, entry)
+            if plan:
+                story_plans[entry['logical_path']] = plan
+            elif epv.get('posterRequired'):
                 timestamp_from_time_code(epv.get('posterFrameTimeCode'), epv.get('fps', 30))
     project_locales = list(config.get('project', {}).get('locales', ['en-US']))
     if locales is not None:
@@ -48,9 +50,14 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
     sources, input_errors = contract.input_hashes(root, config, active_targets, locales)
     if with_video:
         pv_sources = []
-        for epv in effective_pvs:
+        from preview_take import source_hashes
+        for entry in preview_entries:
+            epv = entry['config']
             src = epv.get('source')
-            if not src:
+            plan = story_plans.get(entry['logical_path'])
+            if plan:
+                sources.update(source_hashes(root, plan))
+            elif not src:
                 input_errors.append('Preview source must be a managed local regular file')
             else:
                 pv_sources.append(src)
@@ -79,7 +86,7 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
     run = core.start_run(run_target, source_hashes=sources)
     attempt = core.start_attempt(run['id'], 'export', 'creative-producer')
     work = core.work_path(attempt['id']); input_root = work / 'inputs'; outputs = work / 'outputs'
-    source_ids = []; original_hashes = {}
+    source_ids = []; original_hashes = {}; source_artifacts = {}
     try:
         input_root.mkdir(); outputs.mkdir()
         with core.keep_lease(attempt['id']):
@@ -96,6 +103,7 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
                 destination = input_root / name; destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(core.object_path(artifact['sha256']), destination)
                 source_ids.append(artifact['id']); original_hashes[name] = sha
+                source_artifacts[name] = artifact['id']
             # Text-only compositions still bind their output to the reviewed recipe.
             recipe = json.loads(canonical(config)); recipe.pop('storage', None)
             recipe_source = work / 'reviewed-recipe.json'; recipe_source.write_bytes(canonical(recipe))
@@ -112,8 +120,10 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
                 raise ValueError('; '.join(result.get('errors', [])) or 'Rendering failed')
             video = None
             if with_video:
+                video_options = {'cache_root': core.paths.cache} if story_plans else {}
                 video = video_engine.produce_preview_from_config(
-                    input_root, input_cfg, output_dir=outputs, locales=locales, targets=active_targets
+                    input_root, input_cfg, output_dir=outputs, locales=locales, targets=active_targets,
+                    **video_options,
                 )
             core._live_configuration()
             if cfg.read_bytes() != raw or any(digest(contract.local_asset(root, name, config)) != sha for name, sha in original_hashes.items()):
@@ -140,11 +150,25 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
             if video:
                 from managed_preview import portable_receipt
                 video_items = video['videos'].values() if 'videos' in video else [video]
+                entries_by_path = {entry['logical_path']: entry for entry in preview_entries}
                 for v in video_items:
+                    logical_preview = v.get('logical_path', 'preview/app_preview.mp4')
+                    render_dependencies = list(source_ids)
+                    if logical_preview in story_plans:
+                        plan = story_plans[logical_preview]
+                        names = {take['source'] for take in plan['takes'].values()}
+                        variant_config = entries_by_path[logical_preview]['config']
+                        audio = variant_config.get('audioSource') or variant_config.get('audio_source')
+                        if audio:
+                            names.add(audio)
+                        render_dependencies = [recipe_artifact['id'], *(source_artifacts[name] for name in sorted(names))]
+                    for name in v.get('render_inputs', []):
+                        render_dependencies.append(core.register(
+                            attempt['id'], input_root / name, 'source', logical_path=name,
+                            experiment_provenance=experiment_provenance)['id'])
                     preview_path = Path(v['path'])
                     receipt_path = Path(v['receipt_path'])
                     frames_path = Path(v['frames_path'])
-                    logical_preview = v.get('logical_path', 'preview/app_preview.mp4')
                     preview_dir = Path(logical_preview).parent.as_posix()
                     evidence_prefix = f'evidence/{preview_dir}' if preview_dir != 'preview' else 'evidence'
                     logical_receipt = f'{evidence_prefix}/preview-receipt.json'
@@ -154,32 +178,32 @@ def produce(root, config_path=None, targets=None, locales=None, with_video=False
                                      (frames_path, 'producer-evidence', logical_frames)]
                     receipt_path.write_bytes(canonical(portable_receipt(
                         json.loads(receipt_path.read_bytes()), input_root, video_outputs, input_prefix='')))
-                    frames = core.register(attempt['id'], frames_path, 'producer-evidence', inputs=source_ids,
+                    frames = core.register(attempt['id'], frames_path, 'producer-evidence', inputs=render_dependencies,
                                            logical_path=logical_frames,
                                            experiment_provenance=experiment_provenance)
                     receipt = core.register(attempt['id'], receipt_path, 'producer-evidence',
-                                            inputs=source_ids + [frames['id']], logical_path=logical_receipt,
+                                            inputs=render_dependencies + [frames['id']], logical_path=logical_receipt,
                                             experiment_provenance=experiment_provenance)
                     selected.append(core.register(attempt['id'], preview_path, 'preview',
-                                                  inputs=source_ids + [receipt['id']],
+                                                  inputs=render_dependencies + [receipt['id']],
                                                   logical_path=logical_preview,
                                                   experiment_provenance=experiment_provenance)['id'])
         core.finish_attempt(attempt['id'], 'succeeded')
         if with_video:
             from managed_poster import produce as produce_poster, timestamp_from_time_code
             preview_ids = [item for item in selected if core._read('artifacts', item)['role'] == 'preview']
-            preview_entries = {
-                entry['logical_path']: entry['config']
-                for entry in video_engine.resolve_preview_entries(config, targets=active_targets, locales=locales)
-            }
+            preview_configs = {entry['logical_path']: entry['config'] for entry in preview_entries}
             has_posters = False
             for p_id in preview_ids:
                 art = core._read('artifacts', p_id)
                 log_path = art.get('logical_path', '')
-                target_cfg = preview_entries.get(log_path, dict(config.get('previewVideo', {})))
-                if target_cfg.get('enabled') and target_cfg.get('posterRequired'):
-                    ts = timestamp_from_time_code(target_cfg.get('posterFrameTimeCode'), target_cfg.get('fps', 30))
-                    poster = produce_poster(core, run['id'], p_id, ts, 'creative-producer')
+                target_cfg = preview_configs.get(log_path, dict(config.get('previewVideo', {})))
+                plan = story_plans.get(log_path)
+                if plan or (target_cfg.get('enabled') and target_cfg.get('posterRequired')):
+                    ts = plan['posterSeconds'] if plan else timestamp_from_time_code(
+                        target_cfg.get('posterFrameTimeCode'), target_cfg.get('fps', 30))
+                    options = {'frame': plan['posterFrame'], 'cache_root': core.paths.cache} if plan else {}
+                    poster = produce_poster(core, run['id'], p_id, ts, 'creative-producer', **options)
                     selected.append(poster['poster_artifact_id'])
                     has_posters = True
             if has_posters:

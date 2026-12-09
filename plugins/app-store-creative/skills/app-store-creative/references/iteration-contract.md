@@ -14,6 +14,12 @@ Create a new run when the recipe or source snapshot changes. Retry failed produc
 
 ## Change routing
 
+For an editable video story, locate the affected variant and stable shot IDs
+with `preview review`. Stage a proposal, review its output, and accept the
+variant before release export. A scoped render fingerprints its source bytes,
+timing, layout, caption pixels and tools. A poster-only edit reuses the verified
+video. Keep the prior drafts and sealed delivery available for comparison.
+
 | Change | Re-run | Preserve |
 | --- | --- | --- |
 | Copy, background, framing, or other non-product design | Only affected Figma frames, then their exports and validation | Raw captures and preview takes |

@@ -24,6 +24,7 @@ import { RelocationActions } from './RelocationActions';
 import { RelocationRecovery } from './RelocationRecovery';
 import { CandidateApproval } from './CandidateApproval';
 import { CandidatePreviewMedia } from './CandidatePreviewMedia';
+import { PreviewWorkspace } from './PreviewWorkspace';
 import { StorageSettings } from './StorageSettings';
 import { ArchivePolicySettings } from './ArchivePolicySettings';
 import { loadStoragePreview, storageSaveConflict, assertCurrentSave, type StoragePreview } from './storagePreview';
@@ -75,7 +76,7 @@ export const App: React.FC = () => {
   const [status, setStatus] = useState<{ running?: boolean; completed?: number; total?: number; configRevision?: string; inputErrors?: string[]; candidate_id?: string | null; run_id?: string;
     platform?: string | null; scoped_export?: boolean; scope?: { targets?: string[]; locales?: string[] };
     validation?: { status: string; errors: string[]; assets_count: number; assets: Record<string, unknown> } | null }>({});
-  const [workspaceMode, setWorkspaceMode] = useState<'canvas' | 'lifecycle'>('canvas');
+  const [workspaceMode, setWorkspaceMode] = useState<'canvas' | 'preview' | 'lifecycle'>('canvas');
   const [canvasNarrowTab, setCanvasNarrowTab] = useState<'cards' | 'canvas' | 'inspector'>('canvas');
   const [lifecycleTab, setLifecycleTab] = useState<'approval' | 'governance'>('approval');
   const [inspectorTab, setInspectorTab] = useState<'copy' | 'spatial' | 'ambiance' | 'review'>('copy');
@@ -239,6 +240,7 @@ export const App: React.FC = () => {
       const plat = publishingPlatformForTarget(state.current, target);
       const { body } = await request('/api/export', {
         scope, target, locale,
+        ...(state.current?.previewStory ? { with_video: true } : {}),
         ...(plat ? { platform: plat } : {}),
       }, revision.current, 30 * 60 * 1000);
       setStatus({ validation: body.validation, candidate_id: body.result?.candidate_id, run_id: body.result?.run_id,
@@ -427,16 +429,21 @@ export const App: React.FC = () => {
           <span className="text-[10px] uppercase font-mono px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">v3.0</span>
         </div>
         <h1 className="text-xl font-semibold mt-0.5">{config.project.name || 'Your first screenshot set'}</h1>
-        <p role="status" className={verified ? 'text-emerald-300 text-xs' : 'text-white/60 text-xs'}>{stateLabel}</p>
+        {workspaceMode !== 'preview' &&
+          <p role="status" className={verified ? 'text-emerald-300 text-xs' : 'text-white/60 text-xs'}>{stateLabel}</p>}
       </div>
 
       {!creating && (
         <div className="flex items-center gap-3">
-          {/* Dual-Mode Workspace Switcher */}
           <div className="flex bg-white/5 p-1 rounded-xl border border-white/10 text-xs">
             <button type="button" className={`px-3 py-1.5 rounded-lg font-medium transition ${workspaceMode === 'canvas' ? 'bg-indigo-600 text-white shadow' : 'text-white/60 hover:text-white'}`}
               onClick={() => setWorkspaceMode('canvas')}>
               🎨 Canvas & Review
+            </button>
+            <button type="button" aria-pressed={workspaceMode === 'preview'}
+              className={`px-3 py-1.5 rounded-lg font-medium transition ${workspaceMode === 'preview' ? 'bg-indigo-600 text-white shadow' : 'text-white/60 hover:text-white'}`}
+              onClick={() => setWorkspaceMode('preview')}>
+              App Previews
             </button>
             <button type="button" className={`px-3 py-1.5 rounded-lg font-medium transition ${workspaceMode === 'lifecycle' ? 'bg-indigo-600 text-white shadow' : 'text-white/60 hover:text-white'}`}
               onClick={() => setWorkspaceMode('lifecycle')}>
@@ -484,6 +491,13 @@ export const App: React.FC = () => {
       </form>
     ) : (
       <>
+        {workspaceMode === 'preview' && <PreviewWorkspace dirty={dirty || saving || busy} onConfigChanged={async () => {
+          const { body, revision: next } = await request('/api/config');
+          revision.current = next;
+          state.current = body;
+          setConfig(body);
+          void refreshStatus();
+        }} />}
         {/* Workspace: Lifecycle & Governance */}
         <div className="space-y-6 p-6 max-w-6xl mx-auto" style={{ display: workspaceMode === 'lifecycle' ? 'block' : 'none' }}>
         {/* Sub-Tabs Segmented Control */}

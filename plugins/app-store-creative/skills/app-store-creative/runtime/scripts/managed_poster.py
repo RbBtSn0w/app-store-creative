@@ -18,8 +18,10 @@ def timestamp_from_time_code(value, fps):
     return hours * 3600 + minutes * 60 + seconds + frames / fps
 
 
-def extract(source, output, timestamp):
+def extract(source, output, timestamp, *, frame=None, source_sha=None, cache_root=None):
     from media_tool_identity import MediaTools
+    from fractions import Fraction
+    import preview_render_cache as cache
     tools = MediaTools()
     probe = json.loads(subprocess.run([tools.paths['ffprobe'], '-v', 'error', '-show_streams',
         '-show_format', '-of', 'json', str(source)], check=True, capture_output=True,
@@ -28,22 +30,48 @@ def extract(source, output, timestamp):
     duration = float(probe['format']['duration'])
     if len(videos) != 1 or not math.isfinite(duration) or timestamp >= duration:
         raise ValueError('Poster timestamp must address a single finite video stream')
-    subprocess.run([tools.paths['ffmpeg'], '-hide_banner', '-loglevel', 'error', '-i', str(source),
-        '-ss', str(timestamp), '-frames:v', '1', '-an', '-n', str(output)],
-        check=True, capture_output=True, timeout=60)
+    video = videos[0]
+    if frame is None:
+        selection = ['-ss', str(timestamp)]
+    else:
+        fps = Fraction(video['r_frame_rate'])
+        if (type(frame) is not int or frame < 0 or not fps
+                or abs(timestamp - float(frame / fps)) > 0.000001):
+            raise ValueError('Poster frame disagrees with the final video frame rate')
+        selection = ['-vf', f'select=eq(n\\,{frame})']
+    key = cache.fingerprint([source_sha, frame, timestamp, tools.evidence, 'poster-v2'])
+    with cache.entry(cache_root, 'poster', key) as cached:
+        outputs = {'poster.png': output}
+        reused = cache.restore(cached, outputs)
+        if not reused:
+            subprocess.run([tools.paths['ffmpeg'], '-hide_banner', '-loglevel', 'error', '-nostdin', '-i', str(source),
+                *selection, '-frames:v', '1', '-an', '-n', str(output)],
+                check=True, capture_output=True, timeout=60)
+        verify_frame(output, video, tools)
+        if source_sha is not None:
+            from record_primitives import digest
+            if digest(source) != source_sha:
+                raise ValueError('Preview changed during poster extraction')
+        tools.verify()
+        if not reused:
+            cache.remember(cached, outputs)
+    return {'tools': tools.evidence, 'width': video['width'], 'height': video['height'],
+            'duration': duration, 'fps': video['r_frame_rate'], 'time_base': video['time_base'],
+            'frame_index': frame, 'reused': reused}
+
+
+def verify_frame(output, video, tools):
     subprocess.run([tools.paths['ffmpeg'], '-hide_banner', '-loglevel', 'error', '-xerror', '-i',
         str(output), '-f', 'null', '-'], check=True, capture_output=True, timeout=30)
     frame = json.loads(subprocess.run([tools.paths['ffprobe'], '-v', 'error', '-show_streams',
         '-of', 'json', str(output)], check=True, capture_output=True, text=True,
         timeout=30).stdout)['streams']
     if (len(frame) != 1 or frame[0]['codec_name'] != 'png'
-            or frame[0]['width'] != videos[0]['width'] or frame[0]['height'] != videos[0]['height']):
+            or frame[0]['width'] != video['width'] or frame[0]['height'] != video['height']):
         raise ValueError('Poster frame is not a decodable PNG matching the video')
-    tools.verify()
-    return {'tools': tools.evidence, 'width': videos[0]['width'], 'height': videos[0]['height'], 'duration': duration}
 
 
-def produce(core, run_id, preview_id, timestamp, owner, retry_of=None):
+def produce(core, run_id, preview_id, timestamp, owner, retry_of=None, *, frame=None, cache_root=None):
     if isinstance(timestamp, bool) or not math.isfinite(timestamp) or timestamp < 0:
         raise ValueError('Poster timestamp must be finite and nonnegative')
     source = core.verify_artifact(preview_id)
@@ -75,7 +103,8 @@ def produce(core, run_id, preview_id, timestamp, owner, retry_of=None):
             plan = core.register(attempt['id'], plan_path, 'source', inputs=[preview_id],
                                  logical_path=logical_plan, experiment_provenance=source.get('experiment_provenance'))
             dependencies.append(plan['id'])
-            media = extract(core.object_path(source['sha256']), output, timestamp)
+            options = {'frame': frame, 'source_sha': source['sha256'], 'cache_root': cache_root} if frame is not None else {}
+            media = extract(core.object_path(source['sha256']), output, timestamp, **options)
             receipt_path = work / 'poster-receipt.json'
             receipt_path.write_bytes(canonical({'schema_version':1, 'kind':'preview-poster',
                 'source_artifact_id':preview_id, 'source_sha256':source['sha256'],
@@ -88,7 +117,7 @@ def produce(core, run_id, preview_id, timestamp, owner, retry_of=None):
             core.finish_attempt(attempt['id'], 'succeeded')
             return {'run_id':run_id, 'attempt_id':attempt['id'], 'status':'succeeded',
                     'poster_artifact_id':poster['id'], 'evidence_artifact_id':receipt['id'],
-                    'approval_granted':False}
+                    'approval_granted':False, 'reused':media.get('reused', False)}
     except BaseException as error:
         try:
             if output.is_file():

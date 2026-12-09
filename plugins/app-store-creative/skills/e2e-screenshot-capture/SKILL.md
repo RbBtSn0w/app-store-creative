@@ -19,6 +19,12 @@ Read the [managed specialist contract](../app-store-creative/references/speciali
 
 ## Capture
 
+A consuming project's video journey can supply a take for the
+[editable App Preview workflow](../app-store-preview-producer/references/story-workflow.md).
+Keep app launch, deterministic data and input operations in the consumer.
+Capture the visible result with enough hold time and record the tested locale,
+device, orientation and revision.
+
 1. Read the run plan and the repository's own test instructions.
 2. Start a managed capture attempt before work.
 3. Use existing UI-test/E2E journeys when available. Add the narrowest deterministic journey or accessibility seam only when required.

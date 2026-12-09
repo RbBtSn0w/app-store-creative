@@ -19,6 +19,11 @@ Read the [managed specialist contract](../app-store-creative/references/speciali
 
 ## Configuration-Driven Design Workflow
 
+Review App Preview framing against the actual video frame, the marked result
+region and small muted playback. Use the
+[editable story workflow](../app-store-preview-producer/references/story-workflow.md)
+to propose scoped copy and framing changes before rendering or approving a release.
+
 Screenshot creative composition is declared directly in `creative.config.json` and previewed live in Localhost Studio (`localhost:3100`).
 
 ### 1. The 5-Slide Role Arc
