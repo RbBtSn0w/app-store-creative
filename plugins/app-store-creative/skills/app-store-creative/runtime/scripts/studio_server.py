@@ -816,16 +816,22 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                         consolidated_layout=consolidated,
                     )
                     if layers:
-                        previous_core = Lifecycle.from_configuration(self.repo_root, self.config_path)
+                        from preview_review_apply import recover, require_idle
+                        previous_core = recover(Lifecycle.from_configuration(self.repo_root, self.config_path))
+                        if previous_core._configuration_layers != layers:
+                            self._json({"ok": False, "error": "A preview application recovered. Reload before saving."}, 409)
+                            return
                         owned = (previous_core.paths.workspace / 'owner.json').exists()
                         if owned and previous_core.paths.binding() != paths.binding():
                             raise ValueError('Existing storage requires explicit relocate before changing roots')
                         if owned and layers.project_config.get('project', {}).get('id') != payload.get('project', {}).get('id'):
                             raise ValueError('Managed project identity cannot change during configuration save')
                         previous_core.backup_configuration(layers.project_bytes, 'studio-user')
-                        if load(self.repo_root, self.config_path) != layers:
-                            raise ValueError('Configuration layers changed before save')
-                    contract.atomic_json(self.config_path, payload)
+                        with previous_core.transaction():
+                            require_idle(previous_core)
+                            contract.atomic_json(self.config_path, payload)
+                    else:
+                        contract.atomic_json(self.config_path, payload)
                     updated = load(self.repo_root, self.config_path)
                     self._json({"ok": True}, etag='"' + updated.revision + '"')
                 return
@@ -982,31 +988,48 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
     def _preview_story_action(self, payload):
         from artifact_lifecycle import Lifecycle
         import preview_review
+        import preview_review_apply
         if urllib.parse.urlsplit(self.path).query:
             raise ValueError('Preview review does not accept query overrides')
         payload = dict(payload)
         action = payload.pop('action', None)
         fields = {'draft': {'variant', 'proposal'}, 'capture-draft': {'spec', 'shot', 'artifact', 'captions', 'duration'},
                   'propose': {'variant', 'edit', 'reason'},
-                  'note': {'draft', 'outputMs', 'text'}, 'decision': {'proposal', 'decision'}}
-        if action not in fields or set(payload) != fields[action]:
+                  'note': {'draft', 'text'}, 'decision': {'proposal', 'decision'},
+                  'apply-plan': {'proposal'}, 'apply': {'proposal', 'operation', 'previewDigest'}}
+        optional = {'capture-draft': {'actionMarks'}, 'note': {'outputMs', 'outputFrame'},
+                    'propose': {'draft', 'recipeSha256'}, 'decision': {'draft'},
+                    'apply-plan': {'restoreOf'}, 'apply': {'restoreOf'}}
+        if (not isinstance(action, str) or action not in fields or not fields[action] <= payload.keys()
+                or payload.keys() - fields[action] - optional.get(action, set())):
             raise ValueError('Supply the exact fields for a preview review action')
         with contract.WRITE_LOCK:
-            core = Lifecycle.from_configuration(self.repo_root, self.config_path)
+            core = preview_review_apply.recover(Lifecycle.from_configuration(self.repo_root, self.config_path))
             expected = core._configuration_layers.revision
-            if self.headers.get('If-Match') != '"' + expected + '"':
+            supplied = re.fullmatch(r'"([0-9a-f]{64})"', self.headers.get('If-Match', ''))
+            if not supplied or (action != 'apply' and supplied[1] != expected):
                 self._json({'error': 'Project changed; reload the current story'}, 409)
                 return
             if action not in ('draft', 'capture-draft'):
                 if action == 'note':
                     result = preview_review.note(core, payload)
                 elif action == 'propose':
-                    result = preview_review.propose(core, payload['variant'], expected, payload['edit'], payload['reason'])
+                    result = preview_review.propose(core, payload['variant'], expected, payload['edit'], payload['reason'],
+                                                    draft=payload.get('draft'), recipe_sha256=payload.get('recipeSha256'))
+                elif action == 'apply-plan':
+                    result = preview_review_apply.plan(core, payload['proposal'], expected, payload.get('restoreOf'))
                 else:
                     if self.job.get('running'):
                         self._json({'error': 'Wait for the production job to finish'}, 409)
                         return
-                    result = preview_review.decide(core, payload['proposal'], expected, payload['decision'])
+                    if action == 'apply':
+                        result = preview_review_apply.commit(core, payload['proposal'], supplied[1], payload['operation'],
+                                                             payload['previewDigest'], payload.get('restoreOf'))
+                    else:
+                        if payload['decision'] == 'accepted' and not payload.get('draft'):
+                            raise ValueError('Select the exact rendered proposal draft before accepting')
+                        result = preview_review.decide(core, payload['proposal'], expected, payload['decision'],
+                                                       draft=payload.get('draft'))
                 self._json(result)
                 return
             if self.job.get('running'):
@@ -1017,7 +1040,8 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         try:
             if action == 'capture-draft':
                 result = preview_review.capture_draft(core, payload['spec'], payload['shot'], payload['artifact'],
-                                                      expected, payload['captions'], payload['duration'])
+                                                      expected, payload['captions'], payload['duration'],
+                                                      action_marks=payload.get('actionMarks'))
             else:
                 result = preview_review.render(core, payload['variant'], expected, payload['proposal'])
             self._json(result)

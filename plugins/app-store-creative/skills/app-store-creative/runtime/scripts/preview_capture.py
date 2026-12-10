@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import capture_frame_cues
 from preview_camera import Camera
@@ -119,9 +120,10 @@ def _edit_plan(value, task, application, fps):
 
 def _disposition(root, story, entry, task, application, revision):
     variant = story["variants"].get(entry["key"], {})
-    preview_story.record(variant, (), ("shots", "poster"), "saved variant")
+    preview_story.record(variant, (), ("shots", "poster", "duration", "fps"), "saved variant")
     bindings = preview_story.items(variant.get("shots", []), "saved shot bindings", 24)
-    binding = next((row for row in bindings if isinstance(row, dict) and row.get("id") == task["shot"]), None)
+    saved = {row["id"]: row for row in bindings if isinstance(row, dict) and isinstance(row.get("id"), str)}
+    binding = saved.get(task["shot"])
     take_id = binding.get("take") if binding else None
     take = story["takes"].get(take_id) if isinstance(take_id, str) else None
     if not take:
@@ -131,13 +133,17 @@ def _disposition(root, story, entry, task, application, revision):
         return {"status": "capture", "reason": "The bound take has a different locale, device or geometry"}
     try:
         preview_take.source_hashes(root, {"takes": {binding["take"]: take}})
-        _marks(binding, task["intent"], take, entry["config"].get("fps", 30))
+        for identity, intent in task.get("declaredIntents", {task["shot"]: task["intent"]}).items():
+            if saved.get(identity, {}).get("take") != take_id:
+                raise ValueError("The grouped story beats need one matching recording")
+            _marks(saved[identity], intent, take, entry["config"].get("fps", 30))
     except (ValueError, OSError) as error:
         return {"status": "capture", "reason": str(error)}
     except KeyError:
         return {"status": "capture", "reason": "The bound shot is missing reviewed frame marks"}
     if take.get("captureFingerprint") == task["fingerprint"]:
-        return {"status": "reuse", "take": binding["take"], "sha256": take["sha256"]}
+        return {"status": "reuse", "take": binding["take"], "sha256": take["sha256"],
+                "capturedRevision": take["revision"], "requestedRevision": revision}
     if "captureFingerprint" not in take and take["revision"] == revision:
         return {"status": "review-existing", "take": binding["take"], "source": take["source"],
                 "reason": "Verify the recorded setup and result for this capture task"}
@@ -155,12 +161,19 @@ def plan(root, story, entry, specification):
     application = _application(specification["application"])
     intents = preview_story.validate_story(story)
     order = preview_story.items(specification["tasks"], "capture tasks", 24)
-    if any(not isinstance(task, dict) for task in order) or [task.get("shot") for task in order] != list(intents):
-        raise ValueError("Define one capture task for each shot in story order")
-    tasks = {}
+    groups = []
     for task in order:
         preview_story.record(task, ("shot", "fixture", "ready", "outcome", "actionTimeoutMs"),
-                             ("after", "sourceInputs", "steps", "finishOnFrameCue", "editPlan"), "capture task")
+                             ("after", "sourceInputs", "steps", "finishOnFrameCue", "editPlan", "covers"), "capture task")
+        shot = safe_id(task["shot"])
+        covers = [safe_id(item) for item in preview_story.items(task.get("covers", [shot]), "covered shots", 24)]
+        if not covers or covers[0] != shot or ("covers" in task and len(covers) < 2):
+            raise ValueError("A grouped capture must begin with its task shot and cover at least two story beats")
+        groups.append(covers)
+    if [identity for group in groups for identity in group] != list(intents):
+        raise ValueError("Capture tasks must cover the declared shots once in story order")
+    tasks = {}
+    for task, covers in zip(order, groups):
         shot = task["shot"]
         ready, outcome, fixture = (safe_id(task[key]) for key in ("ready", "outcome", "fixture"))
         deadline = preview_story.integer(task["actionTimeoutMs"], "action timeout", 500, 120000)
@@ -179,9 +192,17 @@ def plan(root, story, entry, specification):
         }
         resolved = {"shot": shot, "intent": intent, "fixture": fixture, "ready": ready, "outcome": outcome,
                     "after": after, "sourceInputs": inputs,
-                    "leadMs": LEAD_MS, "actionTimeoutMs": deadline, "holdMs": intent["holdMs"], "tailMs": TAIL_MS}
+                    "leadMs": LEAD_MS, "actionTimeoutMs": deadline, "holdMs": intents[covers[-1]]["holdMs"], "tailMs": TAIL_MS}
         if "steps" in task:
             resolved["steps"] = identity["steps"] = _steps(task["steps"], outcome, deadline, application)
+        if len(covers) > 1:
+            if [step["id"] for step in resolved.get("steps", [])] != covers:
+                raise ValueError("Record one step for each covered shot in story order")
+            for step in resolved["steps"][:-1]:
+                if step["holdMs"] < intents[step["id"]]["holdMs"]:
+                    raise ValueError(f"{step['id']}: capture must preserve the story's minimum result hold")
+            resolved["covers"] = identity["covers"] = covers
+            resolved["declaredIntents"] = {name: intents[name] for name in covers}
         if "finishOnFrameCue" in task and type(task["finishOnFrameCue"]) is not bool:
             raise ValueError("finishOnFrameCue must be a boolean")
         if task.get("finishOnFrameCue"):
@@ -204,6 +225,10 @@ def resolve(core, specification):
     entry = next((entry for entry in video_engine.resolve_preview_entries(core.config) if entry["key"] == key), None)
     if entry is None or "previewStory" not in core.config:
         raise ValueError("Enable the capture variant and define its preview story first")
+    variant = core.config["previewStory"]["variants"].get(key, {})
+    timing = {field: variant[field] for field in ("duration", "fps") if field in variant}
+    if timing:
+        entry = {**entry, "config": {**entry["config"], **timing}}
     return entry, plan(core.paths.project, core.config["previewStory"], entry, specification)
 
 
@@ -234,11 +259,11 @@ def _check_inputs(root, task):
             raise ValueError("A task input changed during capture or review")
 
 
-def binding(root, entry, plan, task, source, marks, provenance):
-    preview_story.record(marks, ("actionMs", "result"), ("trim",), "reviewed capture frame marks")
+def binding(root, entry, plan, task, source, marks, provenance, *, captured_revision=None):
+    preview_story.record(marks, ("actionMs", "result"), ("trim", "actionEvidence"), "reviewed capture frame marks")
     take = preview_take.describe(root, source, entry["locale"], entry["target"],
-                                 provenance, plan["sourceRevision"], test_clip=True)
-    if take["trial"]["blackIntervals"]:
+                                 provenance, captured_revision or plan["sourceRevision"], test_clip=True)
+    if not take["trial"]["visibleContent"]:
         raise ValueError("The take starts with blank footage; verify the window and permissions")
     media = take["take"]
     app = plan["application"]
@@ -257,10 +282,45 @@ def _target(plan, task):
             "shot": task["shot"], "sourceRevision": plan["sourceRevision"], "fingerprint": task["fingerprint"]}
 
 
+def _preflight(plan, work, notify, cancelled):
+    from managed_recording import run_recorder
+    from recording_session import _check_cancelled
+
+    started = time.monotonic()
+    notify("preflight", status="checking")
+    try:
+        _check_cancelled(cancelled)
+        matching = [item for item in windows(plan["bundle_id"])
+                    if item.get("window_id") == plan["window_id"] and item.get("bundle_id") == plan["bundle_id"]]
+        if len(matching) != 1 or type(matching[0].get("owner_pid")) is not int or matching[0]["owner_pid"] <= 0:
+            raise ValueError("Select the current window belonging to the planned application")
+        width, height = matching[0]["width"], matching[0]["height"]
+        if min(width, height) <= 0 or abs(width * plan["height"] / (height * plan["width"]) - 1) > .02:
+            raise ValueError("Window aspect ratio differs from the capture plan. Resize the window or update source geometry.")
+        plan["owner_pid"] = matching[0]["owner_pid"]
+        trial_dir = work / "preflight"
+        trial_dir.mkdir()
+        trial_path = trial_dir / "trial.mov"
+        trial_plan = {**plan, "output": str(trial_path), "duration": 1.25}
+        _check_cancelled(cancelled)
+        options = {"cancelled": cancelled} if cancelled is not None else {}
+        run_recorder(trial_plan, trial_path, trial_dir / "trial-receipt.json", **options)
+        _check_cancelled(cancelled)
+        trial = preview_take.trial_clip(trial_path)
+        if not trial.get("visibleContent"):
+            raise ValueError("The short trial is blank or has no visible UI. Check screen consent and the selected window.")
+        trial.update(windowWidth=width, windowHeight=height, elapsedMs=round((time.monotonic() - started) * 1000))
+        shutil.rmtree(trial_dir)
+    except Exception as error:
+        notify("preflight", status="failed", reason=str(error))
+        raise
+    notify("preflight", status="passed", elapsedMs=trial["elapsedMs"])
+    return trial
+
+
 def record_shot(core, plan, task, window, ready, owner, retry_of=None, retake=False, *,
                 driver=None, notify=None, cancelled=None):
     from managed_recording import record, recorder_command
-    from preview_render_cache import entry, fingerprint
     import recording_session
 
     if ready != task["ready"]:
@@ -278,6 +338,8 @@ def record_shot(core, plan, task, window, ready, owner, retry_of=None, retake=Fa
 
     def run(plan, output, receipt):
         notify("attempt", shot=task["shot"], runId=run_id, attemptId=output.parent.name)
+        _check_inputs(core.paths.project, task)
+        trial = _preflight(plan, output.parent, notify, cancelled)
         command = recorder_command(plan, output, receipt)
         cues = capture_frame_cues.recorder_cues(task.get("steps", []))
         if cues:
@@ -291,28 +353,25 @@ def record_shot(core, plan, task, window, ready, owner, retry_of=None, retake=Fa
         timing = recording_session.record(command,
                                           output.with_name("capture.stop"), task, driver,
                                           notify=notify, cancelled=cancelled)
-        timing["trial"] = preview_take.trial_clip(output)
-        if timing["trial"]["blackIntervals"]:
-            raise ValueError("The take starts with blank footage; verify capture permissions and the window")
+        timing["trial"] = trial
         _check_inputs(core.paths.project, task)
         return timing
 
-    with entry(core.paths.cache, "recording", fingerprint([app["bundleId"], window]), wait=driver is None):
-        if retry_of:
-            earlier = core._read("attempts", retry_of, "started")
-            run_id = earlier["run_id"]
-            if earlier["stage"] != "capture-video" or core._run(run_id)["target"] != target:
-                raise ValueError("Retry requires the same capture task and input fingerprint")
-            try:
-                outcome = core._read("attempts", retry_of, "outcome")
-            except FileNotFoundError:
-                raise ValueError("Finish or recover the current recording attempt before retrying") from None
-            if outcome["status"] not in ("failed", "cancelled", "interrupted"):
-                raise ValueError("Retry requires an unsuccessful recording attempt")
-        else:
-            run_id = core.start_run(target, source_hashes=task["sourceInputs"])["id"]
-        result = record(core, run_id, app["bundleId"], window, limit, app["width"], app["height"], app["fps"],
-                        f"takes/{task['shot']}.mov", owner, runner=run, retry_of=retry_of)
+    if retry_of:
+        earlier = core._read("attempts", retry_of, "started")
+        run_id = earlier["run_id"]
+        if earlier["stage"] != "capture-video" or core._run(run_id)["target"] != target:
+            raise ValueError("Retry requires the same capture task and input fingerprint")
+        try:
+            outcome = core._read("attempts", retry_of, "outcome")
+        except FileNotFoundError:
+            raise ValueError("Finish or recover the current recording attempt before retrying") from None
+        if outcome["status"] not in ("failed", "cancelled", "interrupted"):
+            raise ValueError("Retry requires an unsuccessful recording attempt")
+    else:
+        run_id = core.start_run(target, source_hashes=task["sourceInputs"])["id"]
+    result = record(core, run_id, app["bundleId"], window, limit, app["width"], app["height"], app["fps"],
+                    f"takes/{task['shot']}.mov", owner, runner=run, retry_of=retry_of)
     return {**result, "captureFingerprint": task["fingerprint"], "shot": task["shot"],
             "next": "Review the recorded frames and bind the shot with capture-take"}
 
@@ -321,21 +380,37 @@ def materialize_with_evidence(core, plan, task, artifact_id):
     """Copy an eligible capture without replacing bytes and retain its receipt binding."""
     from safe_staging import staged_file
     artifact = core.verify_artifact(artifact_id)
+    run = core._run(artifact["run_id"])
+    recorded = run["target"]
+    requested = _target(plan, task)
+    acquired_revision = recorded.get("sourceRevision")
+    # An old revision is eligible only when the *verified* recording run used
+    # the same acquisition fingerprint and explicit dependency bytes.
+    expected_inputs = task["sourceInputs"]
+    same_task = bool(acquired_revision) and {**recorded, "sourceRevision": requested["sourceRevision"]} == requested
     if (artifact["role"] != "capture" or artifact["logical_path"] != f"takes/{task['shot']}.mov"
-            or core._run(artifact["run_id"])["target"] != _target(plan, task)
+            or not same_task or run["source_hashes"] != expected_inputs
+            or (acquired_revision != requested["sourceRevision"] and not expected_inputs)
             or core.source_eligibility_errors(artifact_id)):
         raise ValueError("Select a successful recording from this capture task and input fingerprint")
+    _check_inputs(core.paths.project, task)
     if len(artifact["inputs"]) != 1:
         raise ValueError("The task recording is missing its acquisition receipt")
     receipt = core.verify_artifact(artifact["inputs"][0])
     observation = json.loads(core.object_path(receipt["sha256"]).read_bytes())
-    if (observation.get("kind") != "managed-window-recording"
+    recorded_plan = observation.get("plan", {})
+    app = plan["application"]
+    if (receipt["role"] != "producer-evidence" or receipt["run_id"] != artifact["run_id"]
+            or receipt["attempt_id"] != artifact["attempt_id"] or observation.get("kind") != "managed-window-recording"
+            or recorded_plan.get("adapter") != "ScreenCaptureKit" or recorded_plan.get("capture_scope") != "window"
+            or recorded_plan.get("bundle_id") != app["bundleId"]
+            or any(recorded_plan.get(key) != app[key] for key in ("width", "height", "fps"))
             or observation.get("completion", {}).get("stop_reason") != "requested"
             or observation.get("output", {}).get("sha256") != artifact["sha256"]
             or observation.get("session", {}).get("outcome") != task["outcome"]):
         raise ValueError("The recording receipt does not match the planned outcome")
     if task.get("steps"):
-        from recording_session import validate_frame_checks, validate_observations
+        from recording_session import validate_frame_checks, validate_observations, validate_step_actions
         session = observation["session"]
         if task.get("finishOnFrameCue"):
             if session.get("resultSource") != "frame-cue":
@@ -344,6 +419,9 @@ def materialize_with_evidence(core, plan, task, artifact_id):
             validate_observations(task, session.get("observations"),
                                   session["outcomeReceivedMs"] - session["actionReceivedMs"] + 1)
         validate_frame_checks(task, session.get("frameChecks", []))
+        if "stepActions" in session:
+            validate_step_actions(task, session["stepActions"], session.get("readyUptimeMs"), session.get("stopUptimeMs"),
+                                  session.get("frameChecks", []))
     root = core.paths.project
     directory = root / "takes"
     if directory.resolve() != directory:
@@ -365,6 +443,7 @@ def materialize_with_evidence(core, plan, task, artifact_id):
     if digest(preview_take.project_file(root, relative)) != artifact["sha256"]:
         raise ValueError("The project input already exists with different bytes")
     return {"source": relative, "capture": artifact_id, "receipt": receipt["id"],
+            "capturedRevision": acquired_revision, "requestedRevision": requested["sourceRevision"],
             "session": observation["session"]}
 
 

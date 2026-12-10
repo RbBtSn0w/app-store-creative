@@ -1,14 +1,18 @@
 """Register bounded native window recording through the shared lifecycle."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import time
 from record_primitives import canonical, digest
 from recording_adapters import controlled_recording_plan, macos_recording_plan, validate_recording_probe, validate_execution_identity
 from delivery_lifecycle import relative_name
 from media_tool_identity import portable_probe
 from recording_session import CaptureCancelled
+from recording_resources import recorder_options, window as recording_window
 
 
 def recorder_command(plan, output, receipt):
@@ -19,12 +23,35 @@ def recorder_command(plan, output, receipt):
         '--output',str(output),'--receipt',str(receipt),'--execute']
     if not plan['capture_audio']:
         command.append('--no-capture-audio')
+    if 'owner_pid' in plan:
+        command.extend(('--owner-pid', str(plan['owner_pid'])))
     return command
 
 
-def run_recorder(plan, output, receipt):
-    subprocess.run(recorder_command(plan, output, receipt), stdout=sys.stderr, stderr=sys.stderr,
-                   check=True, timeout=plan['duration']+120)
+def run_recorder(plan, output, receipt, *, cancelled=None):
+    command = recorder_command(plan, output, receipt)
+    timeout = plan['duration'] + 120
+    if cancelled is None:
+        subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, check=True, timeout=timeout,
+                       **recorder_options())
+        return
+    with subprocess.Popen(command, stdout=sys.stderr, stderr=sys.stderr, start_new_session=True,
+                          **recorder_options()) as process:
+        deadline = time.monotonic() + timeout
+        try:
+            while process.poll() is None:
+                if cancelled.wait(0.1):
+                    raise CaptureCancelled('Capture cancelled during the short trial')
+                if time.monotonic() > deadline:
+                    raise ValueError('The short recording did not finish before its deadline')
+            if process.returncode:
+                raise ValueError('The native recorder could not complete the short recording')
+        finally:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 def record(core, run_id, bundle_id, window_id, duration, width, height, fps, logical_path, owner,
@@ -34,6 +61,13 @@ def record(core, run_id, bundle_id, window_id, duration, width, height, fps, log
         raise ValueError('Managed recording requires a .mov logical path')
     macos_recording_plan(bundle_id=bundle_id,window_id=window_id,output=Path('take.mov'),
                          duration=duration,width=width,height=height,fps=fps)
+    with recording_window(window_id, foreground=runner is not None):
+        return _record_locked(core, run_id, bundle_id, window_id, duration, width, height, fps,
+                              logical_path, owner, runner, retry_of)
+
+
+def _record_locked(core, run_id, bundle_id, window_id, duration, width, height, fps,
+                   logical_path, owner, runner, retry_of):
     retry = {"retry_of": retry_of} if retry_of is not None else {}
     attempt=core.start_attempt(run_id,'capture-video',owner,**retry)
     work=Path(attempt['work_path']); output=work/'take.mov'; receipt=work/'native-receipt.json'
@@ -103,6 +137,11 @@ def record(core, run_id, bundle_id, window_id, duration, width, height, fps, log
                     logical_path=str(Path(logical_path).with_suffix('.native.mov')))
             if output.is_file():
                 core.register(attempt['id'],output,'capture',partial=True,logical_path=logical_path)
+            for trial in ('trial.native.mov', 'trial.mov'):
+                partial = work / 'preflight' / trial
+                if partial.is_file():
+                    core.register(attempt['id'], partial, 'capture', partial=True,
+                                  logical_path=str(Path(logical_path).parent / 'preflight' / trial))
             status = 'cancelled' if isinstance(error, (CaptureCancelled, KeyboardInterrupt)) else 'failed'
             core.finish_attempt(attempt['id'], status, str(error) or type(error).__name__)
         except Exception as evidence_error:

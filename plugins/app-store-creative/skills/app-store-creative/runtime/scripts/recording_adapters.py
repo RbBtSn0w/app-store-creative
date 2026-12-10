@@ -33,7 +33,7 @@ def shell_preview(command: list[str]) -> str:
 
 def macos_recording_plan(*, bundle_id: str, window_id: int, output: Path,
                          duration: float, width: int = 1920, height: int = 1080,
-                         fps: int = 30, capture_audio: bool = True) -> dict:
+                         fps: int = 30, capture_audio: bool = True, owner_pid: int | None = None) -> dict:
     import math
     plan = macos_screencapturekit_contract(bundle_id=bundle_id, output=output)
     if output.suffix.lower() != ".mov":
@@ -49,6 +49,10 @@ def macos_recording_plan(*, bundle_id: str, window_id: int, output: Path,
     if not isinstance(capture_audio, bool):
         raise RecordingContractError("capture_audio must be a boolean")
     plan.update(window_id=window_id, duration=duration, width=width, height=height, fps=fps, capture_audio=capture_audio)
+    if owner_pid is not None:
+        if type(owner_pid) is not int or not 0 < owner_pid < 2**31:
+            raise RecordingContractError("window owner must be a valid process ID")
+        plan["owner_pid"] = owner_pid
     return plan
 
 

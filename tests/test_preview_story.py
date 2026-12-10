@@ -49,6 +49,80 @@ class PreviewStoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inside the verified result"):
             preview_story.compile_variant(story, ENTRY)
 
+    def test_review_picks_the_exact_composed_frame_during_a_hold(self):
+        from preview_review import _apply_edit
+
+        story = example_story()
+        variant = story["variants"][ENTRY["key"]]
+        variant["shots"][0].update(trim={"startMs": 10800, "endMs": 31800}, resultStillFrames=90)
+        plan = preview_story.compile_variant(story, ENTRY)
+
+        _apply_edit(variant, plan, {"kind": "poster", "outputMs": 23000})
+        self.assertEqual(variant["poster"], {"shot": "prepare", "outputFrame": 690})
+        revised = preview_story.compile_variant(story, ENTRY)
+        self.assertEqual(revised["posterFrame"], 690)
+        self.assertEqual(revised["posterSeconds"], 23)
+        anchor = preview_story.frame_anchor(revised, 690)
+        self.assertEqual(anchor["sourceMs"], preview_story.frame_anchor(revised, 629)["sourceMs"])
+        self.assertLess(anchor["sourceMs"], 31800)
+        self.assertTrue(anchor["held"])
+
+        _apply_edit(variant, plan, {"kind": "poster", "outputFrame": 719})
+        self.assertEqual(preview_story.compile_variant(story, ENTRY)["posterFrame"], 719)
+        with self.assertRaisesRegex(ValueError, "output frame"):
+            _apply_edit(variant, plan, {"kind": "poster", "outputFrame": 720})
+
+    def test_held_source_pts_uses_the_last_decoded_moving_frame_at_variable_rate(self):
+        from preview_take import source_frame_position
+
+        # Output frame 1 uses the later input when two samples round to it.
+        timestamps = [0, 125, 200, 260, 490, 530, 660]
+        shot = {"sourceStartMs": 103, "sourceEndMs": 553, "speed": 1.5,
+                "outputStartMs": 0, "outputEndMs": 500, "resultStillFrames": 2}
+        self.assertEqual(source_frame_position(timestamps, "1/1000", shot, 10, 1)["sourcePts"], 260)
+        held = source_frame_position(timestamps, "1/1000", shot, 10, 4)
+        self.assertEqual(held, {"sourceMs": 490, "sourcePts": 490, "sourceFrame": 4,
+                                "sourceTimeBase": "1/1000", "sourceTiming": "decoded"})
+
+    def test_directed_cut_cannot_remove_aligned_action_when_result_is_late(self):
+        from preview_director import direct
+
+        entry = {**ENTRY, "config": {"duration": 15, "fps": 30}}
+        original = {**example_story()["takes"]["original"], "durationMs": 19000}
+        steps = [{"id": "copy", "action": "Copy the prepared question", "visibleResult": "Confirmation",
+                  "frameCues": [{"region": [400, 1531, 500, 17]}],
+                  "actionEvidence": {"method": "aligned-input", "sourceStartMs": 985, "sourceEndMs": 1015}}]
+        with self.assertRaisesRegex(ValueError, "copy:.*remove.*action"):
+            direct({"brief": "Show how to copy the question", "durationMs": 15000}, steps,
+                   [(17000, 19000)], [1500], [], original, entry)
+
+    def test_action_clock_requires_two_consistent_visible_anchors_or_reviewed_marks(self):
+        from preview_capture_edit import _action_steps
+
+        take = example_story()["takes"]["original"]
+        steps = [{"id": "scope"}, {"id": "copy"}]
+        results = [(2000, 2800), (6100, 7900)]
+        session = {"stepActions": [{"step": "scope", "dispatchedUptimeMs": 100900},
+                                   {"step": "copy", "dispatchedUptimeMs": 105500}],
+                   "frameChecks": [{"step": "scope", "displayUptimeMs": 102000},
+                                   {"step": "copy", "displayUptimeMs": 106100}]}
+        aligned, clock = _action_steps(steps, results, take, session, 30, None)
+        self.assertEqual(clock["status"], "aligned")
+        self.assertEqual(aligned[1]["actionEvidence"]["method"], "aligned-input")
+        self.assertLess(aligned[1]["actionEvidence"]["sourceStartMs"], 5500)
+        self.assertGreater(aligned[1]["actionEvidence"]["sourceEndMs"], 5500)
+        session["frameChecks"][1]["displayUptimeMs"] += 240
+        unaligned, clock = _action_steps(steps, results, take, session, 30, None)
+        self.assertEqual(unaligned, steps)
+        self.assertEqual(clock["status"], "unverified")
+
+        marks = {"schemaVersion": 1, "sourceSha256": take["sha256"], "steps": {
+            "copy": {"sourceStartMs": 5470, "sourceEndMs": 5530}}}
+        reviewed, _ = _action_steps(steps, results, take, session, 30, marks)
+        self.assertEqual(reviewed[1]["actionEvidence"]["method"], "frame-review")
+        with self.assertRaisesRegex(ValueError, "recording hash"):
+            _action_steps(steps, results, take, session, 30, {**marks, "sourceSha256": "2" * 64})
+
     def test_capture_edit_requires_a_continuously_visible_result_after_a_before_state(self):
         from preview_capture_edit import _visible_intervals
         before, during, after = (True, False), (False, False), (False, True)
@@ -68,8 +142,9 @@ class PreviewStoryTests(unittest.TestCase):
         cue = {"region": [1700, 840, 410, 40]}
         steps = [
             {"id": step, "action": "Review the controls", "visibleResult": "The result appears",
-             "holdMs": hold, "frameCues": [cue]}
-            for step, hold in (("scope", 650), ("preview", 1500), ("copy", 0))
+             "holdMs": hold, "frameCues": [cue], "actionEvidence": {
+                 "method": "frame-review", "sourceStartMs": action, "sourceEndMs": action + 30}}
+            for step, hold, action in (("scope", 650, 2400), ("preview", 1500, 8250), ("copy", 0, 14900))
         ]
         cuts = [
             {"step": step, "durationMs": duration, "leadMs": lead, "coverage": f"Record {step} with context."}
@@ -91,6 +166,7 @@ class PreviewStoryTests(unittest.TestCase):
         self.assertTrue(all(s["speed"] == 1 and "resultStillFrames" not in s for s in shots))
         self.assertEqual(shots[-1]["outputEndMs"], 15000)
         self.assertEqual(shots[-1]["resultOutputMs"], 13500)
+        self.assertEqual(shots[-1]["actionEvidence"]["sourceStartMs"], 14900)
         self.assertGreater(shots[1]["camera"][-1]["zoom"], shots[1]["camera"][1]["zoom"])
         self.assertEqual(shots[1]["camera"][-1]["atMs"], 4200)
         self.assertEqual(shots[1]["overlays"][0]["endMs"], 11500)
@@ -112,6 +188,7 @@ class PreviewStoryTests(unittest.TestCase):
                                {"atMs": 7000, "center": [1400, 820], "zoom": 1.08}]
         cuts[1]["captionWindow"] = {"startMs": 2400, "endMs": 5800}
         shared_intervals = [(150, 174), (330, 375), (423, 474)]
+        steps[2]["actionEvidence"].update(sourceStartMs=13600, sourceEndMs=13630)
         shared = _assemble({"story": base["id"], "variant": entry["key"]}, task, take, "recorded", steps, matches,
                            shared_intervals, 30, entry, {"preview": "Review dates"})
         by_shot = preview_story.compile_variant(shared, entry)["shots"]
@@ -155,6 +232,7 @@ class PreviewStoryTests(unittest.TestCase):
         activity = [{"fromSourceMs": 1300, "throughSourceMs": 1500, "region": [740, 1270, 720, 195]},
                     {"fromSourceMs": 6500, "throughSourceMs": 6700, "region": region},
                     {"fromSourceMs": 11100, "throughSourceMs": 11300, "region": [1680, 670, 800, 590]}]
+        steps[-1]["actionEvidence"] = {"method": "aligned-input", "sourceStartMs": 13320, "sourceEndMs": 13350}
         spec = {"brief": "Preserve the range, preview and copy result.", "durationMs": 15000}
         edit, direction = direct(spec, steps, results, holds, activity, take, entry)
         self.assertEqual(direction["sourceWindowMs"], [600, 15600])
@@ -177,12 +255,16 @@ class PreviewStoryTests(unittest.TestCase):
         recipe = _assemble({"story": story["id"], "variant": entry["key"]}, task, take, "verified",
                            steps, matches, intervals, 30, entry, {}, direction=direction)
         compiled = preview_story.compile_variant(recipe, entry)
+        self.assertEqual(compiled["shots"][-1]["actionEvidence"], steps[-1]["actionEvidence"])
         self.assertTrue(all("resultStillFrames" not in s for s in compiled["shots"]))
         self.assertEqual([s["holdMs"] for s in compiled["shots"]], holds)
         self.assertEqual(direction["beats"][2]["highlights"][0]["startMs"], 14100)
         early = {**activity[0], "fromSourceMs": 100, "throughSourceMs": 300}
         with self.assertRaisesRegex(ValueError, "remove an observed opening action"):
             direct(spec, steps, results, holds, [early, *activity[1:]], take, entry)
+        with self.assertRaisesRegex(ValueError, "copied: no verified action"):
+            direct(spec, [*steps[:-1], {key: value for key, value in steps[-1].items() if key != "actionEvidence"}],
+                   results, holds, activity, take, entry)
 
     def test_delayed_confirmation_is_preserved_and_poster_maps_to_output(self):
         plan = preview_story.compile_variant(example_story(), ENTRY)
@@ -192,6 +274,21 @@ class PreviewStoryTests(unittest.TestCase):
         self.assertEqual(shot["outputEndMs"], 24000)
         self.assertAlmostEqual(plan["posterSeconds"], (30000 - shot["sourceStartMs"]) / 1000, delta=1/30)
         self.assertEqual(shot["geometry"]["offsetX"], 96)
+
+    def test_same_device_cross_orientation_requires_deliberate_reuse(self):
+        story = example_story()
+        key = "zh-Hans/iphone_6_9"
+        variant = story["variants"].pop(ENTRY["key"])
+        story["variants"][key] = variant
+        story["takes"]["original"].update(width=1920, height=886, target="iphone_6_9")
+        variant["shots"][0]["result"]["region"] = [400, 450, 300, 50]
+        entry = {**ENTRY, "key": key, "target": "iphone_6_9", "width": 886, "height": 1920}
+        with self.assertRaisesRegex(ValueError, "orientation differs"):
+            preview_story.compile_variant(story, entry)
+        variant["shots"][0]["reuseReason"] = "Reviewed the landscape result in portrait at small player size"
+        shot = preview_story.compile_variant(story, entry)["shots"][0]
+        self.assertEqual(shot["orientationReview"], {"source": "landscape", "target": "portrait"})
+        self.assertEqual(shot["geometry"]["height"], 408)
 
     def test_crop_reports_confirmation_loss_before_rendering(self):
         story = example_story()

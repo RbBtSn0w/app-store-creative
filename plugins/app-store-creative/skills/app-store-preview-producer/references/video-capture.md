@@ -6,7 +6,7 @@ Use ScreenCaptureKit for macOS, `xcrun simctl io <device> recordVideo` for Simul
 
 Capture clean handles around each action. Avoid sensitive data, unrelated system chrome, notifications, permission prompts, cursor/tap indicators, and nondeterministic loading unless explicitly part of the storyboard.
 
-Use the [story capture plan](story-workflow.md#record-a-planned-task) to resolve existing evidence before opening a recorder. Prepare the exact fixture externally. The native shot executor starts on the approved window and holds the observed result before finalizing a short take.
+Use the [story capture plan](story-workflow.md#record-a-planned-task) to resolve existing evidence before opening a recorder. Prepare the exact fixture externally. The native shot executor checks consent, window ownership, aspect ratio and a short test recording before handing the task to the driver. Capture and foreground input are serialized on the host across projects. The driver runs the planned task in the same fixture and the recorder holds its verified result before finalization.
 
 ## Edit and encode
 

@@ -94,11 +94,15 @@ class StudioCapture:
                 raise CaptureCancelled("Capture cancelled")
             if event == "attempt":
                 self.current.update(runId=fields["runId"], attemptId=fields["attemptId"])
+            elif event == "preflight":
+                self.current["preflight"] = fields
             elif event == "ready":
                 self.token = fields["session"]
                 self._set_phase("ready")
             elif event == "frame-check":
                 self.current["frameChecks"] = [*self.current["frameChecks"], fields]
+            elif event == "step-action":
+                self.current["stepActions"] = [*self.current.get("stepActions", []), fields]
             elif event in ("holding", "finalizing"):
                 self._set_phase(event)
 
@@ -118,7 +122,7 @@ class StudioCapture:
                 os.close(self.sink)
                 self._set_phase(phase, **fields)
 
-    def observe(self, session, event, checkpoint=None, observations=None):
+    def observe(self, session, event, checkpoint=None, observations=None, *, step=None, dispatched_uptime=None):
         with self.lock:
             if self.current is None or session != self.current["id"]:
                 raise CaptureConflict("Select the current capture session")
@@ -129,9 +133,14 @@ class StudioCapture:
                 self.cancelled.set()
                 self._set_phase("cancelling")
                 return self._snapshot()
-            if (event, phase) not in {("action", "ready"), ("result", "driving")}:
+            if (event, phase) not in {("action", "ready"), ("step-action", "driving"), ("result", "driving")}:
                 raise CaptureConflict("Wait for the current capture checkpoint")
             message = {"session": self.token, "event": event}
+            if event == "step-action":
+                if (not isinstance(step, str) or step not in {item["id"] for item in self.task.get("steps", [])}
+                        or type(dispatched_uptime) is not int):
+                    raise ValueError("Send a planned step ID and its dispatch time on the host clock")
+                message.update(step=step, dispatchedUptimeMs=dispatched_uptime)
             if event == "result":
                 if self.task.get("finishOnFrameCue"):
                     raise ValueError("The recorder confirms this task from its frame checkpoints")
@@ -154,7 +163,9 @@ class StudioCapture:
                 raise CaptureConflict("The recorder has ended; reload the capture status") from None
             if event == "action":
                 self.action_sent = time.monotonic()
-            self._set_phase("driving" if event == "action" else "confirming")
+                self._set_phase("driving")
+            elif event == "result":
+                self._set_phase("confirming")
             return self._snapshot()
 
     def media(self, session):
@@ -172,6 +183,7 @@ class StudioCapture:
             "windows": (("spec", "planId"), ()),
             "start": (("spec", "planId", "shot", "windowId", "ready", "confirm"), ("retake", "retryOf")),
             "action": (("session",), ()),
+            "step-action": (("session", "step", "dispatchedUptimeMs"), ()),
             "result": (("session", "checkpoint"), ("observations",)),
             "cancel": (("session",), ()),
         }
@@ -190,7 +202,8 @@ class StudioCapture:
                 raise ValueError("Explicit recording confirmation is required")
             return self.start(values["spec"], values["planId"], values["shot"], values["windowId"],
                               values["ready"], values.get("retake", False), values.get("retryOf"))
-        return self.observe(values["session"], action, values.get("checkpoint"), values.get("observations"))
+        return self.observe(values["session"], action, values.get("checkpoint"), values.get("observations"),
+                            step=values.get("step"), dispatched_uptime=values.get("dispatchedUptimeMs"))
 
     def close(self):
         with self.lock:

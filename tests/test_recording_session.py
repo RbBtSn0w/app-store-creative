@@ -67,7 +67,7 @@ class RecordingSessionTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 recording_session.validate_observations(task, [observations[0], dict(observations[1], **invalid)], 1101)
 
-    def _drive_live_cue(self, finish_on_frame):
+    def _drive_live_cue(self, finish_on_frame, dispatch_step=False):
         task = {"shot": "copy", "ready": "preview-visible", "outcome": "copied",
                 "leadMs": 20, "actionTimeoutMs": 1200, "holdMs": 110, "tailMs": 20,
                 "steps": [{"id": "copy", "checkpoint": "copied", "holdMs": 0, "frameCues": [{}]}],
@@ -93,6 +93,7 @@ class RecordingSessionTests(unittest.TestCase):
                 events[event] = time.monotonic()
                 if event == "ready":
                     session = fields["session"]
+                    events["session"] = session
                     messages = [{"event": "action", "session": session}]
                     if not finish_on_frame:
                         messages.append({"event": "result", "session": session, "checkpoint": "copied",
@@ -101,6 +102,11 @@ class RecordingSessionTests(unittest.TestCase):
                     sink.write("".join(json.dumps(item) + "\n" for item in messages).encode())
                     sink.flush()
                 elif event == "action":
+                    if dispatch_step:
+                        message = {"event": "step-action", "session": events["session"], "step": "copy",
+                                   "dispatchedUptimeMs": round(time.monotonic() * 1000)}
+                        sink.write(json.dumps(message).encode() + b"\n")
+                        sink.flush()
                     flag.with_name("action").touch()
 
             receipt = recording_session.record([sys.executable, "-c", script], flag, task, driver, notify=status)
@@ -116,6 +122,13 @@ class RecordingSessionTests(unittest.TestCase):
         receipt = self._drive_live_cue(True)
         self.assertEqual(receipt["resultSource"], "frame-cue")
         self.assertNotIn("observations", receipt)
+
+    def test_step_dispatch_is_retained_separately_from_the_visible_checkpoint(self):
+        receipt = self._drive_live_cue(True, dispatch_step=True)
+        dispatch, = receipt["stepActions"]
+        shown, = receipt["frameChecks"]
+        self.assertEqual(dispatch["step"], shown["step"])
+        self.assertLess(dispatch["dispatchedUptimeMs"], shown["displayUptimeMs"])
 
     def test_frame_checks_reject_incomplete_stale_or_out_of_order_results(self):
         task = {"steps": [{"id": "scope", "checkpoint": "selected", "holdMs": 650, "frameCues": [{}]},

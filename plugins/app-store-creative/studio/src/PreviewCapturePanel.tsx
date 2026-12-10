@@ -29,6 +29,7 @@ const phases = {
 };
 type Session = {
   id: string; phase: keyof typeof phases; shot: string; planId: string; outcome: string;
+  preflight?: { status: 'checking' | 'passed' | 'failed'; elapsedMs?: number };
   steps: Step[]; holdMs: number; frameChecks: FrameCheck[]; finishOnFrameCue: boolean; attemptId?: string; error?: string;
   result?: { capture_artifact_id: string; evidence_artifact_id: string };
 };
@@ -223,7 +224,8 @@ export function PreviewCapturePanel({ dirty, onCreateDraft }: {
       {working && <p className="text-sm text-indigo-200" role="status">{working}</p>}
       {(error || statusError) && <p className="text-sm text-red-200" role="alert">{error || statusError}</p>}
       {session && <div className="space-y-3 border-t border-white/10 pt-3">
-        <p className="text-sm text-indigo-200" role="status">{phases[session.phase]}</p>
+        <p className="text-sm text-indigo-200" role="status">{session.phase === 'starting' && session.preflight?.status === 'checking'
+          ? 'Checking the selected window with a short recording' : phases[session.phase]}</p>
         {session.error && session.phase !== 'cancelled' && <p className="text-sm text-red-200" role="alert">{session.error}</p>}
         {recording && (!plan || session.planId !== plan.planId || session.shot !== shot) && !!session.steps.length &&
           <TaskSteps steps={session.steps} lastHold={session.holdMs} checks={session.frameChecks} />}

@@ -214,6 +214,7 @@
         "revision"
       ],
       "properties": {
+        "orientation": { "enum": ["landscape", "portrait", "square"] },
         "source": {
           "type": "string",
           "minLength": 1,
@@ -363,6 +364,22 @@
           "minimum": 0,
           "maximum": 86400000
         },
+        "actionEvidence": {
+          "type": "object",
+          "required": ["method", "sourceStartMs", "sourceEndMs"],
+          "properties": {
+            "method": { "enum": ["aligned-input", "decoded-transition", "frame-review"] },
+            "sourceStartMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+            "sourceEndMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+            "region": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0, "maximum": 8192 },
+              "minItems": 4,
+              "maxItems": 4
+            }
+          },
+          "additionalProperties": false
+        },
         "result": {
           "type": "object",
           "required": [
@@ -504,6 +521,8 @@
         "poster"
       ],
       "properties": {
+        "duration": { "type": "number", "minimum": 15, "maximum": 30 },
+        "fps": { "type": "integer", "minimum": 1, "maximum": 30 },
         "shots": {
           "type": "array",
           "items": {
@@ -515,8 +534,11 @@
         "poster": {
           "type": "object",
           "required": [
-            "shot",
-            "sourceMs"
+            "shot"
+          ],
+          "oneOf": [
+            { "required": ["sourceMs"] },
+            { "required": ["outputFrame"] }
           ],
           "properties": {
             "shot": {
@@ -527,6 +549,11 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 86400000
+            },
+            "outputFrame": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 899
             }
           },
           "additionalProperties": false

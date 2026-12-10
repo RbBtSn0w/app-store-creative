@@ -22,6 +22,24 @@ def brief():
 
 
 class PreviewCapturePlanTests(unittest.TestCase):
+    def test_one_recording_can_cover_shared_story_beats_with_the_final_hold(self):
+        with tempfile.TemporaryDirectory() as directory:
+            story = example_story()
+            base = story['shots'][0]
+            story['shots'] = [{**base, 'id': name, 'holdMs': hold}
+                              for name, hold in [('prepare', 650), ('review', 1500), ('copy', 1700)]]
+            spec = brief()
+            spec['tasks'][0].update(covers=['prepare', 'review', 'copy'], steps=[
+                {'id': name, 'action': name, 'checkpoint': checkpoint, 'visibleResult': checkpoint, 'holdMs': hold}
+                for name, checkpoint, hold in [('prepare', 'prepared', 650), ('review', 'shown', 1500),
+                                               ('copy', spec['tasks'][0]['outcome'], 0)]])
+            captured = preview_capture.plan(Path(directory).resolve(), story, ENTRY, spec)['tasks'][0]
+            self.assertEqual(captured['covers'], ['prepare', 'review', 'copy'])
+            self.assertEqual([preview_capture.result_hold_ms(captured, i) for i in range(3)], [650, 1500, 1700])
+            spec['tasks'][0]['covers'] = ['prepare', 'copy', 'review']
+            with self.assertRaisesRegex(ValueError, 'story order'):
+                preview_capture.plan(Path(directory).resolve(), story, ENTRY, spec)
+
     def test_reuses_only_verified_compatible_footage(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()

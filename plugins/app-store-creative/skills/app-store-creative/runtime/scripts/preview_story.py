@@ -123,7 +123,7 @@ def caption_box(caption, w, h):
 
 def validate_take(take):
     record(take, ("source", "sha256", "width", "height", "durationMs", "timeBase", "locale",
-                  "target", "provenance", "revision"), ("sensitive", "captureFingerprint"), "take")
+                  "target", "provenance", "revision"), ("sensitive", "captureFingerprint", "orientation"), "take")
     source = text(take["source"], "source path")
     if (source.startswith("/") or "\\" in source or ":" in source or
             any(part in ("", ".", "..") for part in source.split("/"))):
@@ -136,6 +136,8 @@ def validate_take(take):
     integer(take["durationMs"], "take durationMs", 1)
     for key in ("width", "height"):
         integer(take[key], key, 2, 8192)
+    if "orientation" in take and take["orientation"] != orientation(take["width"], take["height"]):
+        raise ValueError("Take orientation differs from its normalized geometry")
     if not isinstance(take["timeBase"], str) or not re.fullmatch(r"[1-9]\d{0,8}/[1-9]\d{0,8}", take["timeBase"]):
         raise ValueError("Take requires a positive source time base")
     for key in ("target", "locale"):
@@ -147,6 +149,12 @@ def validate_take(take):
         text(take["revision"], "source revision", 80)
         if not re.fullmatch(r"[0-9A-Za-z_.-]+", take["revision"]):
             raise ValueError("Source revision must be a portable identifier")
+
+
+def orientation(width, height):
+    if width == height:
+        return "square"
+    return "landscape" if width > height else "portrait"
 
 
 def validate_story(story):
@@ -182,6 +190,17 @@ def validate_story(story):
     return intents
 
 
+def action_interval(evidence, take, result_start):
+    record(evidence, ("method", "sourceStartMs", "sourceEndMs"), ("region",), "action evidence")
+    if evidence["method"] not in ("aligned-input", "decoded-transition", "frame-review"):
+        raise ValueError("Use an aligned input, visible transition or reviewed frame for the action")
+    start = integer(evidence["sourceStartMs"], "action source start", max_value=result_start - 1)
+    end = integer(evidence["sourceEndMs"], "action source end", min_value=start, max_value=result_start)
+    if "region" in evidence:
+        rect(evidence["region"], take["width"], take["height"])
+    return start, end
+
+
 def _shot_bounds(binding, intent, take, fps):
     duration = take["durationMs"]
     action = integer(binding["actionMs"], "action marker", max_value=duration)
@@ -191,6 +210,10 @@ def _shot_bounds(binding, intent, take, fps):
     result_start, result_end = interval(result, duration)
     if action >= result_start:
         raise ValueError("Mark an action before the visible result")
+    if "actionEvidence" in binding:
+        evidence_start, _ = action_interval(binding["actionEvidence"], take, result_start)
+        if action != evidence_start:
+            raise ValueError("Action marker differs from the start of verified action evidence")
     value = binding.get("speed", 1)
     if (type(value) not in (float, int) or not 0.5 <= value <= 2):
         raise ValueError("Speed must be 0.5–2")
@@ -218,6 +241,10 @@ def _source_regions(binding, take, result_range, timeline, canvas, projected, ca
     w, h = take["width"], take["height"]
     result = binding["result"]
     critical = [(result_range, rect(result["region"], w, h), "result")]
+    action = binding.get("actionEvidence", {})
+    if "region" in action:
+        a, b = action["sourceStartMs"], action["sourceEndMs"]
+        critical.append(((a, max(a + 1, b)), action["region"], "recorded action"))
     for region in items(binding.get("protect", []), "protected regions"):
         record(region, ("startMs", "endMs", "region"), label="protected region")
         critical.append((interval(region, take["durationMs"]), rect(region["region"], w, h), "protected UI"))
@@ -364,12 +391,30 @@ def _compose_shot(binding, row, frames, output_frame, run, fps):
     result_frame = min(frames - 1, math.ceil((result_range[0] - start) / (speed * step)))
     return {"id": binding["id"], "take": binding["take"], "geometry": mapping, **camera_recipe,
             **({"resultStillFrames": still_frames} if still_frames else {}),
+            **({"actionEvidence": binding["actionEvidence"]} if "actionEvidence" in binding else {}),
             "sourceStartMs": float(start), "sourceEndMs": float(end), "holdMs": hold, "speed": float(speed),
             "outputStartMs": float(output_start), "outputEndMs": float(output_end),
             "actionOutputMs": float(output_start + (binding["actionMs"] - start) / speed),
             "resultOutputMs": float(output_start + (result_range[0] - start) / speed),
             "resultRegion": projected(binding["result"]["region"], result_frame),
             "overlays": overlays, "events": events, "reuseReason": binding.get("reuseReason")}
+
+
+def frame_anchor(plan, frame):
+    """Locate a composed output frame and its position on the source edit clock."""
+    fps = plan["fps"]
+    frame = integer(frame, "output frame", max_value=round(plan["duration"] * fps) - 1)
+    for shot in plan["shots"]:
+        first = round(shot["outputStartMs"] * fps / 1000)
+        stop = round(shot["outputEndMs"] * fps / 1000)
+        if first <= frame < stop:
+            last_moving = stop - shot.get("resultStillFrames", 0) - 1
+            source_position = (shot["sourceStartMs"] +
+                               (min(frame, last_moving) - first) * 1000 * shot["speed"] / fps)
+            return {"shot": shot["id"], "outputFrame": frame, "outputMs": round(frame * 1000 / fps),
+                    "outputFrameDuration": f"1/{fps}", "sourceMs": round(source_position),
+                    "held": frame > last_moving}
+    raise ValueError("Output frame falls outside the reviewed timeline")
 
 
 def compile_variant(story, entry):
@@ -379,16 +424,17 @@ def compile_variant(story, entry):
     variant = story["variants"].get(key)
     if not variant:
         raise ValueError(f"{key}: add shot bindings for this variant")
-    record(variant, ("shots", "poster"), label="variant")
+    record(variant, ("shots", "poster"), ("duration", "fps"), "variant")
     bindings = items(variant["shots"], "variant shots", 24)
     if any(not isinstance(shot, dict) for shot in bindings) or list(intents) != [shot.get("id") for shot in bindings]:
         raise ValueError(f"{key}: bind each declared shot in story order")
-    fps = integer(entry["config"].get("fps", 30), "fps", 1, 30)
-    duration = entry["config"].get("duration", 20)
+    fps = integer(variant.get("fps", entry["config"].get("fps", 30)), "fps", 1, 30)
+    duration = variant.get("duration", entry["config"].get("duration", 20))
     if type(duration) not in (int, float) or not 15 <= duration <= 30 or abs(round(duration * fps) - duration * fps) > 0.000001:
         raise ValueError("App Preview duration must be 15–30 seconds on the output frame grid")
     total_frames = round(duration * fps)
     width, height = entry["width"], entry["height"]
+    target_orientation = orientation(width, height)
     rows = []
     used = {}
     for binding in bindings:
@@ -396,7 +442,7 @@ def compile_variant(story, entry):
         try:
             record(binding, ("id", "take", "actionMs", "result"), (
                 "trim", "speed", "holdMs", "fit", "focus", "camera", "cameraTimeline", "reuseReason",
-                "protect", "redactions", "highlights", "captions", "events", "resultStillFrames"),
+                "protect", "redactions", "highlights", "captions", "events", "resultStillFrames", "actionEvidence"),
                 "shot binding")
             still_frames = integer(binding.get("resultStillFrames", 0), "result still frames", 0, total_frames - 1)
             if still_frames and binding.get("trim") is None:
@@ -409,6 +455,9 @@ def compile_variant(story, entry):
             for field in ("locale", "target"):
                 if entry.get(field) is not None and entry[field] != take[field]:
                     text(binding.get("reuseReason"), f"{field} differs from the take; record suitable footage or give a reuse reason")
+            if orientation(take["width"], take["height"]) != target_orientation:
+                text(binding.get("reuseReason"), "orientation differs from the take; record in the target direction "
+                     "or give a reuse reason after small-player review")
             rows.append(_shot_bounds(binding, intents[name], take, fps))
         except ValueError as error:
             raise ValueError(f"{key} / {name}: {error}") from None
@@ -429,6 +478,9 @@ def compile_variant(story, entry):
             take = used[binding["take"]]
             shot = _compose_shot(binding, row, required + extra, output_frame,
                                  {"take": take, "canvas": [0, 0, width, height]}, fps)
+            source_orientation = orientation(take["width"], take["height"])
+            if source_orientation != target_orientation:
+                shot["orientationReview"] = {"source": source_orientation, "target": target_orientation}
             if shot["sourceStartMs"] + 0.001 < previous_end.get(take["sha256"], 0):
                 raise ValueError("Shots overlap or run backwards in the same take; supply explicit trims")
             previous_end[take["sha256"]] = shot["sourceEndMs"]
@@ -439,13 +491,21 @@ def compile_variant(story, entry):
                                  ("scene", "purpose", "startState", "action", "result")}})
     if spare:
         raise ValueError(f"{key}: insufficient usable footage for {duration}s; record additional footage or shorten the target duration")
-    poster = record(variant["poster"], ("shot", "sourceMs"), label="poster")
-    selected = next((shot for shot in shots if shot["id"] == poster["shot"]), None)
-    timestamp = integer(poster["sourceMs"], "poster sourceMs")
-    if not selected or not selected["sourceStartMs"] <= timestamp < selected["sourceEndMs"]:
-        raise ValueError(f"{key}: poster mark is outside the selected shot")
-    seconds = (selected["outputStartMs"] + (timestamp - selected["sourceStartMs"]) / selected["speed"]) / 1000
-    poster_frame = min(total_frames - 1, math.ceil(seconds * fps - 1e-8))
+    poster = record(variant["poster"], ("shot",), ("sourceMs", "outputFrame"), "poster")
+    if ("sourceMs" in poster) == ("outputFrame" in poster):
+        raise ValueError(f"{key}: select a source time or a composed poster frame")
+    if "outputFrame" in poster:
+        anchor = frame_anchor({"fps": fps, "duration": duration, "shots": shots}, poster["outputFrame"])
+        if anchor["shot"] != poster["shot"]:
+            raise ValueError(f"{key}: poster frame is outside the selected shot")
+        poster_frame = anchor["outputFrame"]
+    else:
+        selected = next((shot for shot in shots if shot["id"] == poster["shot"]), None)
+        timestamp = integer(poster["sourceMs"], "poster sourceMs")
+        if not selected or not selected["sourceStartMs"] <= timestamp < selected["sourceEndMs"]:
+            raise ValueError(f"{key}: poster mark is outside the selected shot")
+        seconds = (selected["outputStartMs"] + (timestamp - selected["sourceStartMs"]) / selected["speed"]) / 1000
+        poster_frame = min(total_frames - 1, math.ceil(seconds * fps - 1e-8))
     return {"story": story["id"], "variant": key, "benefit": story["benefit"], "locale": entry["locale"],
             "target": entry["target"], "width": width, "height": height, "fps": fps, "duration": duration,
             "posterFrame": poster_frame, "posterSeconds": poster_frame / fps, "takes": used, "shots": shots}

@@ -54,6 +54,7 @@ def add_commands(preview):
     movie.add_argument("--shot", required=True)
     movie.add_argument("--artifact", required=True, help="Successful managed recording artifact")
     movie.add_argument("--captions", help="Project-relative JSON mapping step IDs to localized captions")
+    movie.add_argument("--action-marks", help="Project-relative reviewed source intervals bound to a recording hash")
     movie.add_argument("--duration", type=float, help="App Preview duration from 15 to 30 seconds, fixed by editPlan when present")
     preview.add_parser("plan", help="Resolve story variants, clip geometry and source dependencies")
     preview.add_parser("review", help="List drafts, proposals and time-coded reviewer notes")
@@ -64,15 +65,30 @@ def add_commands(preview):
     proposed.add_argument("--variant", required=True)
     proposed.add_argument("--edit", required=True, help="Project-relative JSON edit")
     proposed.add_argument("--reason", required=True)
+    proposed.add_argument("--draft", help="Exact draft reviewed for this proposal")
+    proposed.add_argument("--recipe-sha256", help="Recipe hash from the reviewed draft")
     note = preview.add_parser("note", help="Save a note bound to a draft, shot and time")
     note.add_argument("--draft", required=True)
-    note.add_argument("--at-ms", required=True, type=int)
+    note_position = note.add_mutually_exclusive_group(required=True)
+    note_position.add_argument("--at-ms", type=int)
+    note_position.add_argument("--at-frame", type=int)
     note.add_argument("--text", required=True)
     for name, decision in (("accept", "accepted"), ("discard", "discarded"), ("restore", "restored")):
         action = preview.add_parser(name, help=f"Mark the proposal as {decision}")
         action.add_argument("--proposal", required=True)
         action.add_argument("--reviewed-revision", required=True)
+        if name == "accept":
+            action.add_argument("--draft", help="Exact rendered proposal draft to accept")
         action.set_defaults(preview_decision=decision)
+    apply_plan = preview.add_parser("apply-plan", help="Preview the saved recipe changes for an accepted draft")
+    apply_plan.add_argument("--proposal", required=True)
+    apply_plan.add_argument("--restore-of", help="Preview restoration of a completed application")
+    apply = preview.add_parser("apply", help="Confirm a reviewed application or restoration of one project variant")
+    apply.add_argument("--proposal", required=True)
+    apply.add_argument("--restore-of")
+    apply.add_argument("--reviewed-revision", required=True)
+    apply.add_argument("--operation-id", required=True)
+    apply.add_argument("--preview-digest", required=True)
     show = preview.add_parser("media", help="Resolve verified local draft media")
     show.add_argument("--draft", required=True)
     show.add_argument("--kind", default="video", choices=("video", "poster", "frames"))
@@ -124,7 +140,9 @@ def execute(root, args):
     revision = core._configuration_layers.revision
     if action == "capture-draft":
         captions = read(args.captions) if args.captions else None
-        return preview_review.capture_draft(core, args.spec, args.shot, args.artifact, revision, captions, args.duration)
+        marks = read(args.action_marks) if args.action_marks else None
+        return preview_review.capture_draft(core, args.spec, args.shot, args.artifact, revision, captions, args.duration,
+                                            action_marks=marks)
     if action in ("capture-plan", "record-shot", "capture-take"):
         import preview_capture
         entry, plan = preview_capture.resolve(core, preview_capture.specification(root, args.spec))
@@ -135,22 +153,35 @@ def execute(root, args):
             return preview_capture.record_shot(core, plan, task, args.window_id, args.ready, args.owner,
                                                args.retry_of, args.retake)
         if args.artifact:
-            source = preview_capture.materialize(core, plan, task, args.artifact)
+            acquired = preview_capture.materialize_with_evidence(core, plan, task, args.artifact)
+            source, captured_revision = acquired["source"], acquired["capturedRevision"]
             provenance = "native"
         else:
             source, provenance = args.source, args.provenance
+            captured_revision = plan["sourceRevision"]
         if args.marks:
-            return preview_capture.binding(root, entry, plan, task, source, read(args.marks), provenance)
+            return preview_capture.binding(root, entry, plan, task, source, read(args.marks), provenance,
+                                           captured_revision=captured_revision)
         return preview_take.describe(root, source, entry["locale"], entry["target"], provenance,
-                                     plan["sourceRevision"], test_clip=True)
+                                     captured_revision, test_clip=True)
     if action in ("plan", "review"):
         return preview_review.status(core, verify_sources=action == "plan")
     if action == "draft":
         return preview_review.render(core, args.variant, revision, args.proposal)
     if action == "propose":
-        return preview_review.propose(core, args.variant, revision, read(args.edit), args.reason)
+        return preview_review.propose(core, args.variant, revision, read(args.edit), args.reason,
+                                      draft=args.draft, recipe_sha256=args.recipe_sha256)
+    if action in ("apply-plan", "apply"):
+        import preview_review_apply
+        if action == "apply-plan":
+            core = preview_review_apply.recover(core)
+            return preview_review_apply.plan(core, args.proposal, core._configuration_layers.revision, args.restore_of)
+        return preview_review_apply.commit(core, args.proposal, args.reviewed_revision, args.operation_id,
+                                           args.preview_digest, args.restore_of)
     if action == "note":
-        return preview_review.note(core, {"draft": args.draft, "outputMs": args.at_ms, "text": args.text})
+        position = {"outputFrame": args.at_frame} if args.at_frame is not None else {"outputMs": args.at_ms}
+        return preview_review.note(core, {"draft": args.draft, **position, "text": args.text})
     if action == "media":
         return {"path": str(preview_review.media(core, args.draft, args.kind))}
-    return preview_review.decide(core, args.proposal, args.reviewed_revision, args.preview_decision)
+    return preview_review.decide(core, args.proposal, args.reviewed_revision, args.preview_decision,
+                                 draft=getattr(args, "draft", None))

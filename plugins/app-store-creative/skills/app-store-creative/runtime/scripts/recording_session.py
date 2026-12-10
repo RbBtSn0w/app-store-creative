@@ -73,6 +73,24 @@ def validate_frame_checks(task, checks, *, complete=True):
         earliest = display + max(1, step["holdMs"])
 
 
+def validate_step_actions(task, actions, ready, stopped, frame_checks):
+    order = {step["id"]: index for index, step in enumerate(task.get("steps", []))}
+    displayed = {check["step"]: check["displayUptimeMs"] for check in frame_checks}
+    if (not isinstance(actions, list) or len(actions) > len(order) or type(ready) is not int
+            or type(stopped) is not int or not 0 <= ready <= stopped):
+        raise ValueError("Step dispatches must refer to the live capture window")
+    previous_index, previous_time = -1, ready - 1
+    for entry in actions:
+        if not isinstance(entry, dict) or set(entry) != {"step", "dispatchedUptimeMs"}:
+            raise ValueError("Step dispatch requires the step ID and monotonic uptime")
+        name, dispatch = entry["step"], entry["dispatchedUptimeMs"]
+        index = order.get(name, -1) if isinstance(name, str) else -1
+        if (index <= previous_index or type(dispatch) is not int or not previous_time < dispatch <= stopped
+                or dispatch > displayed.get(name, stopped) + 2):
+            raise ValueError("Step dispatches must follow task order and precede their visible checkpoints")
+        previous_index, previous_time = index, dispatch
+
+
 def _check_cancelled(cancelled):
     if cancelled is not None and cancelled.is_set():
         raise CaptureCancelled("Capture cancelled")
@@ -84,6 +102,7 @@ def _monitor(process, driver, flag, task, notify, cancelled):
     native_start = ready = action = reported = result = None
     observations = None
     frame_checks = []
+    step_actions = []
     expected_frames = sum("frameCues" in step for step in task.get("steps", []))
     finish_on_frame = task.get("finishOnFrameCue", False)
     pending = {"recorder": b"", "driver": b""}
@@ -122,6 +141,16 @@ def _monitor(process, driver, flag, task, notify, cancelled):
                     timing.update(observations=observations, observationClock="driver-elapsed-from-first-action")
                 if frame_checks:
                     timing["frameChecks"] = frame_checks
+                if step_actions:
+                    ready_ms, stop_ms = round(ready * 1000), round(now * 1000)
+                    validate_step_actions(task, step_actions, ready_ms, stop_ms, frame_checks)
+                    timing.update(stepActions=step_actions, readyUptimeMs=ready_ms, stopUptimeMs=stop_ms)
+                    actions_by_step = {entry["step"]: entry["dispatchedUptimeMs"] for entry in step_actions}
+                    timing["stepTimings"] = [
+                        {"step": check["step"],
+                         "dispatchToVisibleMs": max(0, check["displayUptimeMs"] - actions_by_step[check["step"]]),
+                         "frameObservationMs": max(0, check["observedUnixMs"] - check["displayUnixMs"])}
+                        for check in frame_checks if check["step"] in actions_by_step]
                 if finish_on_frame:
                     timing["resultSource"] = "frame-cue"
                 return timing
@@ -146,6 +175,16 @@ def _monitor(process, driver, flag, task, notify, cancelled):
                     if event == {"session": token, "event": "action"} and action is None:
                         action = time.monotonic()
                         notify("action", shot=task["shot"])
+                    elif (event.get("event") == "step-action" and action is not None
+                          and set(event) == {"session", "event", "step", "dispatchedUptimeMs"}):
+                        dispatch = event["dispatchedUptimeMs"]
+                        received = round(time.monotonic() * 1000)
+                        if type(dispatch) is not int or not received - 250 <= dispatch <= received + 2:
+                            raise ValueError("Step dispatch is outside the current driver clock")
+                        observed = {"step": event["step"], "dispatchedUptimeMs": dispatch}
+                        step_actions.append(observed)
+                        validate_step_actions(task, step_actions, round(ready * 1000), received + 2, frame_checks)
+                        notify("step-action", **observed)
                     elif (event.get("event") == "result" and event.get("checkpoint") == task["outcome"]
                             and set(event) == ({"event", "session", "checkpoint", "observations"}
                                                if "steps" in task else {"event", "session", "checkpoint"})
@@ -164,9 +203,11 @@ def _monitor(process, driver, flag, task, notify, cancelled):
 
 
 def record(command, flag, task, driver=None, *, notify=None, cancelled=None):
+    from recording_resources import recorder_options
     _check_cancelled(cancelled)
     process = subprocess.Popen([*command, "--stop-file", str(flag)], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True,
+                               **recorder_options())
     try:
         timing = _monitor(process, sys.stdin if driver is None else driver, flag, task, notify or report, cancelled)
         _, diagnostic = process.communicate(timeout=180)

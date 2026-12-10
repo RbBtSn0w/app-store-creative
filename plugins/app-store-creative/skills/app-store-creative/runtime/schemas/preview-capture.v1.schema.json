@@ -30,6 +30,7 @@
         "additionalProperties": false,
         "properties": {
           "shot": {"$ref": "#/$defs/id"},
+          "covers": {"type": "array", "minItems": 2, "maxItems": 24, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
           "fixture": {"$ref": "#/$defs/id"},
           "ready": {"$ref": "#/$defs/id"},
           "outcome": {"$ref": "#/$defs/id"},

@@ -21,6 +21,8 @@ Define the visible evidence first. Route a static outcome to the screenshot work
 
 Write a [capture specification](../../app-store-creative/runtime/assets/templates/preview-capture.example.json) for the active variant. Use the decoded pixel geometry of the intended window, a verified build identifier, and stable checkpoint IDs. List tasks in story order. Use `after` when a change to an earlier task also changes the starting state or meaning of this task. List all relevant project-relative `sourceInputs` when independently unchanged shots can carry forward across builds. With no explicit inputs, Creative uses the build identifier to decide reuse. Changes to subtitle copy and camera poses leave acquisition identity intact. A matching take still needs enough footage to satisfy the current result hold.
 
+Use `covers` when one continuous capture serves several adjacent shared shots. Set `shot` to the first shot and give each covered ID its own ordered step. The last shot supplies the final hold. Define the shared beats before capture to make its draft eligible for a scoped Apply. Use separate tasks when a scene needs independent recapture.
+
 For a timed draft from one continuous task, write its optional `editPlan` before recording. First reserve each required result hold. Budget the remaining running time for real, visible task actions and the context a viewer needs. Describe each cut's required footage in `coverage` and set the minimum time needed before its result in `leadMs`. Optional `contextRegions` use source-pixel rectangles to protect the controls and context through the lead into the verified result. After the checkpoint, the camera can move closer while preserving the protected result. Prepare the start state before the recorder opens. Rehearse the interaction when the timing or visibility of a control is uncertain.
 
 ```json
@@ -40,7 +42,7 @@ Set `editPlan.continuous` to `true` when the user's actions form one continuous 
 
 For a directed camera move, add `editPlan.camera` with ordered `{"atMs": 0, "center": [1280, 800], "zoom": 1}` poses. The time is in output milliseconds across the entire draft. Centers use decoded source pixels. Repeat a pose to hold the view while the user acts or reads. Start any necessary move early enough to reach the control before the action. Keep one view across neighboring beats when their controls and result fit. Creative uses the same camera clock for review and export, including a move that crosses a shot boundary. Proof regions and the planned approach regions still have to fit. Use `shots[].captionWindow` with `startMs` and `endMs` relative to its cut to place localized copy at the frame where the viewer needs it.
 
-To let Creative direct the footage, set `editPlan` to `{"durationMs": 15000, "strategy": "evidence", "brief": "Show the saved scope, the question's limits, and its copied confirmation."}`. The Agent translates the brief into ordered task steps and identifies the real frame cues for the requested results. The plan requires those cues and the original holds. Creative then scans the recording for persistent localized changes, resolves a continuous source window, and chooses its shot boundaries, camera timing, scale, and annotations. A broad visual change can help schedule the camera when a nearby local change identifies its subject. The paired before and after results, with a continuous hold, are required for annotations and ending the draft.
+To let Creative direct the footage, set `editPlan` to `{"durationMs": 15000, "strategy": "evidence", "brief": "Show the saved scope, the question's limits, and its copied confirmation."}`. The Agent translates the brief into ordered task steps and identifies the real frame cues for the requested results. The plan requires those cues and the original holds. Creative chooses a continuous source window, camera timing, scale and annotations from verified action and result intervals. Action evidence can come from aligned input, a persistent local UI transition, or reviewed source marks. Paired before and after frames and a continuous hold establish the visible result. A broad scene change needs a nearby local transition to identify its subject.
 
 Use the same **Create review draft** button or `creative preview capture-draft` command. In Studio, expand **Frame evidence and direction** on each shot to see the movements and their footage evidence. Download the editable recipe for the source windows, checked frame intervals and annotation regions. If the requested duration would remove an observed opening action, prepare a shorter take or choose a longer cut. A wide camera remains available when a move would cut a required result.
 
@@ -58,6 +60,8 @@ creative preview frame-cue --repo "$PROJECT" --source takes/reviewed.mov \
 Put the returned object in the step's `frameCues` array. Each cue records the reference hash, reference timestamps, region and two compact luminance signatures. Review the referenced frames before creating cues. Keep cues local if they represent private material. The recorder requires a matching before state and a subsequent positive match in step order. It reports the captured frame's display time and the observer's return time and publishes **Seen in recording** in Studio. CLI drivers receive a `frame-check` event. Resolve the next input target during the current hold and drive the next step after the checked frame and its planned hold. A missing cue prevents successful completion of the configured take. Review the scope and reference images or use explicit driver observations for steps with variable appearance.
 
 Set `finishOnFrameCue: true` when every step has a visible frame cue. Send the initial action signal and drive the planned interactions. The recorder starts the final hold on the last confirmed checkpoint and records that proof in the take receipt. A task that uses explicit confirmation submits the final observation after seeing the outcome.
+
+On the same driver, report dispatches with `{"event":"step-action","session":"<session>","step":"copy","dispatchedUptimeMs":123456}` on CLI stdin. Studio accepts `action: "step-action"` with the current Studio session, `step` and `dispatchedUptimeMs` at `/api/preview-capture`. Use integer monotonic uptime from the host for the instant the driver sends the input. Keep typed or clipboard values in the consuming app. Capture reports dispatch-to-visible time and frame observation separately. Record accessibility read spans in the driver if measuring them.
 
 Use accessibility to locate or prepare controls before the recorder starts. Use recorded frame checks to confirm predictable visual changes while the take is running. A check covers the marked pixels. A task that also changes data may require independent verification of that operation. For latency measurements, compare display timestamps with action and driver acknowledgement timestamps on a shared local clock. Keep them separate from the normalized video clock. [ScreenCaptureKit frame metadata](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo)
 
@@ -77,7 +81,7 @@ An Agent with loopback HTTP access can drive the same Studio entry without a rel
 | POST `/api/preview-capture` | `{"action":"result","session":"…","checkpoint":"copied-confirmation-visible","observations":[…]}` after seeing the final outcome. |
 | POST `/api/preview-capture` | `{"action":"cancel","session":"…"}` to stop an active take before finalization. |
 
-Use `Content-Type: application/json` for writes. Reload the plan on a conflict if configuration, footage or acquisition inputs changed. Poll through `succeeded`, `failed` or `cancelled`. Successful status returns the managed capture and evidence artifact IDs. The current session is transient and its attempt, media and receipt are retained by the project lifecycle. Consumer-specific launch, fixture reset, interaction and result checks run in the Agent's own driver. The macOS adapter accepts only a specific window of the planned bundle.
+Use `Content-Type: application/json` for writes. Reload the plan on a conflict if configuration, footage or acquisition inputs changed. Poll through `succeeded`, `failed` or `cancelled`. Successful status returns the managed capture and evidence artifact IDs. The current session is transient and its attempt, media and receipt are retained by the project lifecycle. Consumer-specific launch, fixture reset, interaction and result checks run in the Agent's own driver. The macOS adapter acquires ownership of the target window and the shared foreground driver across projects, checks window identity and aspect ratio, then verifies a short clip before sending readiness. An unsuccessful trial ends the attempt before task actions start.
 
 #### CLI driver
 
@@ -120,6 +124,8 @@ Mark the action, first visible outcome, end of the outcome and protected UI in d
 ## Create a review draft from a task recording
 
 In **App Previews → Capture a shot**, choose **Create review draft** after a take with frame cues succeeds. **Use a saved recording** accepts an earlier managed capture ID for the same specification and shot. The Agent can supply localized captions keyed by step ID using the same producer.
+
+A take from an earlier release keeps its captured revision. The current release can reuse it when its managed acquisition fingerprint and explicit `sourceInputs` still match. Supply `--action-marks` when input clocks drift or source transitions are ambiguous. Use a project-relative JSON document with `schemaVersion: 1`, `sourceSha256` and `steps`. Each step entry supplies `sourceStartMs`, `sourceEndMs` and an optional verified `region` in source pixels. Studio's `capture-draft` action accepts the same document as `actionMarks`. Result evidence still comes from verified frames.
 
 ~~~sh
 creative preview capture-draft --repo "$PROJECT" --spec capture.json \
@@ -174,19 +180,25 @@ The Agent reads `preview review`. Convert a natural-language request into a scop
 ~~~
 
 ~~~json
-{"kind":"poster","outputMs":17500}
+{"kind":"poster","outputFrame":525}
 ~~~
 
 Use `{"kind":"variant","value":{...}}` to replace the selected variant with explicit trims, speed, alternate takes or different overlays. Change one locale and device per proposal. If a result disappears too soon, consider a slower verified interval, a smaller story or a retake. Preserve unrelated variants.
 
 ~~~sh
 creative preview propose --repo "$PROJECT" --variant zh-Hans/mac_16_10 \
+  --draft "$BASE_DRAFT_ID" --recipe-sha256 "$BASE_RECIPE_SHA" \
   --edit edit.json --reason "Clarify the copied confirmation"
 creative preview draft --repo "$PROJECT" --variant zh-Hans/mac_16_10 --proposal "$PROPOSAL_ID"
 creative preview review --repo "$PROJECT"
+creative preview accept --repo "$PROJECT" --proposal "$PROPOSAL_ID" \
+  --draft "$REVIEWED_REVISION_DRAFT_ID" --reviewed-revision "$CONFIG_REVISION"
+creative preview apply-plan --repo "$PROJECT" --proposal "$PROPOSAL_ID"
+creative preview apply --repo "$PROJECT" --proposal "$PROPOSAL_ID" \
+  --reviewed-revision "$CONFIG_REVISION" --operation-id "$APPLY_ID" --preview-digest "$APPLY_DIGEST"
 ~~~
 
-Inspect the impact and rendered comparison, then accept, discard or restore in Studio. CLI `preview accept`, `discard` and `restore` require `--proposal` and the current `--reviewed-revision` from `preview review`. Accepting a proposed edit changes the saved variant recipe. The existing candidate design approval remains a distinct review.
+Compare the proposal with its exact base draft. **Accept reviewed draft** selects the rendered revision for Studio playback. Ordinary export still reads the saved project recipe. Choose **Review application**, inspect the selected platform, locale, target and recipe changes, and confirm **Apply to project**. Shared shot additions or reordering require an explicit migration review. A compatible application changes one variant and retains a durable operation ID. Use **Review restoration** or pass `--restore-of` on both CLI application commands to restore that operation. The CLI retains the saved-story proposal behavior for existing scripts. Candidate design approval remains a separate operation.
 
 ## Produce and replay
 

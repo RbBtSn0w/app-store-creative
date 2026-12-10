@@ -13,11 +13,92 @@ from test_preview_story import example_story
 from artifact_lifecycle import Lifecycle
 from record_primitives import digest
 import preview_review
+import preview_review_apply
 import preview_take
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg media tools are required")
 class PreviewStoryMediaTests(unittest.TestCase):
+    def test_reviewed_revision_is_pinned_to_the_draft_and_accept_keeps_the_saved_recipe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "take.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=duration=39:size=320x180:rate=30", "-c:v", "libx264",
+                            "-preset", "ultrafast", str(source)], check=True, capture_output=True, timeout=45)
+            key = "zh-Hans/mac_16_10"
+            story = example_story()
+            story["takes"]["original"] = preview_take.describe(root, "take.mp4", "zh-Hans", "mac_16_10", "fixture")["take"]
+            binding = story["variants"][key]["shots"][0]
+            binding["result"]["region"] = [60, 145, 90, 20]
+            binding.update(trim={"startMs": 10800, "endMs": 31800}, resultStillFrames=90)
+            other_key = "en-US/mac_16_10"
+            other = deepcopy(story["variants"][key])
+            other["shots"][0]["reuseReason"] = "Language-neutral fixture"
+            other["duration"] = 24
+            story["variants"][other_key] = other
+            config = {"project": {"id": "pinned-draft", "locales": ["zh-Hans", "en-US"]}, "targets": ["mac_16_10"],
+                      "previewVideo": {"enabled": True, "duration": 24, "targets": {"mac_16_10": {}}},
+                      "previewStory": story}
+            config_path = root / "creative.config.json"
+            config_path.write_text(json.dumps(config))
+            core = Lifecycle.from_configuration(root)
+            original = preview_review.render(core, key, core._configuration_layers.revision)
+
+            binding.pop("resultStillFrames")
+            binding["trim"] = {"startMs": 12800, "endMs": 37800}
+            config["previewVideo"]["duration"] = 25
+            config_path.write_text(json.dumps(config))
+            saved = config_path.read_bytes()
+            core = Lifecycle.from_configuration(root)
+            revision = core._configuration_layers.revision
+            proposal = preview_review.propose(core, key, revision, {"kind": "poster", "outputFrame": 690},
+                                              "Use the held result I reviewed", draft=original["id"],
+                                              recipe_sha256=original["recipeSha256"])
+            changed = preview_review.render(core, key, revision, proposal["id"])
+            self.assertEqual(changed["plan"]["shots"][0]["sourceEndMs"], 31800)
+            self.assertEqual(changed["plan"]["posterFrame"], 690)
+            self.assertEqual(changed["previewSha256"], original["previewSha256"])
+            note = preview_review.note(core, {"draft": changed["id"], "outputFrame": 690, "text": "Held result"})
+            self.assertTrue(note["held"])
+            self.assertLess(note["sourceMs"], 31800)
+
+            accepted = preview_review.decide(core, proposal["id"], revision, "accepted", draft=changed["id"])
+            self.assertEqual(accepted["draft"], changed["id"])
+            self.assertEqual(accepted["revision"], revision)
+            self.assertEqual(config_path.read_bytes(), saved)
+
+            plan = preview_review_apply.plan(core, proposal["id"], revision)
+            self.assertEqual(plan["scope"], {"platform": "MAC_OS", "locale": "zh-Hans", "target": "mac_16_10"})
+            self.assertEqual(plan["afterVariant"]["duration"], 24)
+            record = core._record
+
+            def interrupted(category, data, suffix=None, **kwargs):
+                if category == preview_review_apply.APPLICATIONS and suffix == "outcome":
+                    raise KeyboardInterrupt
+                return record(category, data, suffix, **kwargs)
+
+            with patch.object(core, "_record", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+                preview_review_apply.commit(core, proposal["id"], revision, plan["id"], plan["previewDigest"])
+            core = Lifecycle.from_configuration(root)
+            result = preview_review_apply.commit(core, proposal["id"], revision, plan["id"], plan["previewDigest"])
+            self.assertEqual(result["status"], "applied")
+            updated = json.loads(config_path.read_bytes())
+            self.assertEqual(updated["previewStory"]["variants"][other_key], other)
+            self.assertEqual(updated["previewStory"]["variants"][key]["poster"]["outputFrame"], 690)
+            self.assertEqual(updated["previewVideo"]["duration"], 25)
+
+            updated["project"]["name"] = "Independent edit"
+            config_path.write_text(json.dumps(updated))
+            core = Lifecycle.from_configuration(root)
+            restore = preview_review_apply.plan(core, proposal["id"], core._configuration_layers.revision, result["id"])
+            restored = preview_review_apply.commit(core, proposal["id"], restore["revision"], restore["id"],
+                                                   restore["previewDigest"], result["id"])
+            self.assertEqual(restored["status"], "restored")
+            current = json.loads(config_path.read_bytes())
+            self.assertEqual(current["previewStory"], json.loads(saved)["previewStory"])
+            self.assertEqual(current["project"]["name"], "Independent edit")
+
     def test_extended_result_repeats_verified_pixels_instead_of_later_source_frames(self):
         from preview_story import geometry
         from produce_app_preview import build_command, validate_output

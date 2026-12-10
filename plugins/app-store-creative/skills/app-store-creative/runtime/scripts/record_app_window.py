@@ -55,6 +55,7 @@ def main(argv=None):
     parser.add_argument('--bundle-id', required=True)
     parser.add_argument('--list-windows', action='store_true')
     parser.add_argument('--window-id', type=int)
+    parser.add_argument('--owner-pid', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--duration', type=float, default=30)
     parser.add_argument('--width', type=int, default=1920)
@@ -76,7 +77,7 @@ def main(argv=None):
             plan = macos_recording_plan(bundle_id=args.bundle_id, window_id=args.window_id,
                                         output=args.output.resolve(), duration=args.duration,
                                         width=args.width, height=args.height, fps=args.fps,
-                                        capture_audio=args.capture_audio)
+                                        capture_audio=args.capture_audio, owner_pid=args.owner_pid)
         if not args.execute:
             print(json.dumps({'executed': False, 'plan': plan})); return 0
         if platform.system() != 'Darwin' or int(platform.mac_ver()[0].split('.')[0]) < 15:
@@ -125,15 +126,17 @@ def main(argv=None):
             contract_path.write_text(json.dumps(contract))
             tools = MediaTools()
             command = [str(binary), '--record', str(contract_path)]
+            from recording_resources import native_options
+            ownership = native_options()
             completion = None
             # Stream recording-start signal so a caller can begin its app-specific journey.
             if stop_file is None:
-                subprocess.run(command, check=True, timeout=args.duration + 60)
+                subprocess.run(command, check=True, timeout=args.duration + 60, **ownership)
                 effective_plan = plan
             else:
                 command.append(str(stop_file))
                 acquired = subprocess.run(command, check=True, timeout=args.duration + 60, text=True,
-                                          stdout=subprocess.PIPE)
+                                          stdout=subprocess.PIPE, **ownership)
                 completion = json.loads(acquired.stdout)
                 effective_plan = controlled_recording_plan(plan, completion)
             from recording_normalization import normalize

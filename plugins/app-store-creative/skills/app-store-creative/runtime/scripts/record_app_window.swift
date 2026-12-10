@@ -188,6 +188,7 @@ func run() async throws {
         let windows = content.windows.filter { $0.owningApplication?.bundleIdentifier == args[1] }
         let rows: [[String: Any]] = windows.map {
             ["window_id": $0.windowID, "bundle_id": args[1], "title": $0.title ?? "",
+             "owner_pid": $0.owningApplication?.processID ?? 0,
              "width": $0.frame.width, "height": $0.frame.height]
         }
         let data = try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
@@ -211,6 +212,10 @@ func run() async throws {
     guard let window = content.windows.first(where: {
         Int($0.windowID) == windowID && $0.owningApplication?.bundleIdentifier == bundleID
     }) else { throw CaptureError(description: "Selected window no longer belongs to the requested application; select a current window ID") }
+    if let ownerPID = plan["owner_pid"] as? Int,
+       window.owningApplication.map({ Int($0.processID) }) != ownerPID {
+        throw CaptureError(description: "The selected window owner changed after preflight. Select the current window and retry.")
+    }
     guard !FileManager.default.fileExists(atPath: destination) else {
         throw CaptureError(description: "Refusing to overwrite recording")
     }

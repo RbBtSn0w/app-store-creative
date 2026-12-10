@@ -105,26 +105,49 @@ def _approaches(steps, results, holds, activity, size):
     return observed
 
 
-def _cuts(steps, results, holds, observations, source_duration, duration, fps):
+def action_windows(steps, results, holds, activity, take):
+    """Use a marked dispatch or a preceding local visual transition as action evidence."""
+    size = take["width"], take["height"]
+    observations = _approaches(steps, results, holds, activity, size)
+    actions = []
+    for step, (result, _), (local, _, lead) in zip(steps, results, observations):
+        evidence = step.get("actionEvidence")
+        if evidence is None and local is not None:
+            onset = lead or local
+            evidence = {"method": "decoded-transition", "sourceStartMs": onset["fromSourceMs"],
+                        "sourceEndMs": local["throughSourceMs"], "region": local["region"]}
+        if evidence is None:
+            raise ValueError(f"{step['id']}: no verified action before the result. Mark the action in the source "
+                             "or record that step again with its setup and visible result.")
+        try:
+            preview_story.action_interval(evidence, take, result)
+        except ValueError as error:
+            raise ValueError(f"{step['id']}: {error}") from None
+        actions.append(evidence)
+    return actions, observations
+
+
+def _cuts(steps, results, holds, actions, source_duration, duration, fps):
     # Keep the verified ending at its original duration and choose context backwards from it.
-    origin = results[-1][0] + holds[-1] - duration
-    if duration > source_duration or origin < 0:
+    origin = max(0, results[-1][0] + holds[-1] - duration)
+    if origin + duration > source_duration:
         raise ValueError("The recording has too little footage before the final result for a frame-directed draft")
-    if observations[0] and observations[0]["fromSourceMs"] < origin:
-        raise ValueError(f"{steps[0]['id']}: the target duration would remove an observed opening action. "
-                         "Record the task with shorter gaps or choose a longer preview.")
     # Integer milliseconds on the output frame grid keep the source slices contiguous.
     grid = 1000 // math.gcd(1000, fps)
     starts = [0]
     for index in range(1, len(steps)):
         prior_proof = results[index - 1][0] + holds[index - 1] - origin
         current = results[index][0] - origin
-        lead = observations[index]["fromSourceMs"] - origin if observations[index] else current - 550
+        lead = actions[index]["sourceStartMs"] - origin
         wanted = min(lead - 180, current - grid)
         starts.append(math.ceil(max(prior_proof, wanted) / grid) * grid)
     shots = []
     for index, (start, end, step) in enumerate(zip(starts, [*starts[1:], duration], steps)):
         lead = results[index][0] - origin - start
+        if start + origin > actions[index]["sourceStartMs"]:
+            label = "an observed opening action" if index == 0 else "the recorded action after the previous hold"
+            raise ValueError(f"{step['id']}: the target duration would remove {label}. "
+                             "Record the task with shorter gaps or choose a longer preview.")
         if end <= start or lead < math.ceil(1000 / fps):
             raise ValueError(f"{step['id']}: the observed results leave no safe cut before this action")
         shots.append({"step": step["id"], "durationMs": end - start, "leadMs": lead, "coverage": step["action"]})
@@ -136,6 +159,20 @@ def _pose(region, output, mapping, source, limit=2.04):
     zoom = min(limit, output[0] * .86 / (width * mapping["width"] / source[0]),
                output[1] * .84 / (height * mapping["height"] / source[1]))
     return {"center": [x + width // 2, y + height // 2], "zoom": max(1, round(zoom, 3))}
+
+
+def _retains_regions(camera, canvas, beats, tick):
+    for beat in beats:
+        result = beat["outputResultMs"]
+        spans = [(result, result + beat["requiredHoldMs"], beat["region"])]
+        if "region" in beat["actionEvidence"]:
+            start, end = beat["actionOutputMs"]
+            spans.append((start, max(start + 1, end), beat["actionEvidence"]["region"]))
+        for start, end, region in spans:
+            for frame in range(math.floor(start / tick), math.ceil(end / tick)):
+                if not preview_story.contains(canvas, camera.project(region, camera.view(frame * tick))):
+                    return False
+    return True
 
 
 def _camera(beats, source, output, duration, fps):
@@ -186,9 +223,7 @@ def _camera(beats, source, output, duration, fps):
         camera = Camera(keyframes, source, output, mapping, duration)
         tick = Fraction(1000, fps)
         canvas = [0, 0, *output]
-        if all(preview_story.contains(canvas, camera.project(beat["region"], camera.view(frame * tick)))
-               for beat in beats for frame in range(math.floor(beat["outputResultMs"] / tick),
-                                                    math.ceil((beat["outputResultMs"] + beat["requiredHoldMs"]) / tick))):
+        if _retains_regions(camera, canvas, beats, tick):
             return keyframes
     for beat in beats:
         beat.pop("moves", None)
@@ -201,17 +236,18 @@ def direct(request, steps, results, holds, activity, take, entry):
     size = take["width"], take["height"]
     fps = entry["config"].get("fps", 30)
     duration = request["durationMs"]
-    observations = _approaches(steps, results, holds, activity, size)
-    origin, shots = _cuts(steps, results, holds, [lead or first for first, _, lead in observations], take["durationMs"], duration, fps)
+    actions, observations = action_windows(steps, results, holds, activity, take)
+    origin, shots = _cuts(steps, results, holds, actions, take["durationMs"], duration, fps)
     beats = []
-    for step, (start, end), hold, (observation, detail, lead) in zip(steps, results, holds, observations):
+    for step, (start, end), hold, action, (observation, detail, lead) in zip(steps, results, holds, actions, observations):
         regions = [cue["region"] for cue in step["frameCues"]]
         target = bounds(regions)
-        focus = bounds([target, observation["region"]]) if observation else target
-        onset = lead or observation
-        approach = onset["fromSourceMs"] if onset else start - 680
+        focus = bounds([target, action["region"]]) if "region" in action else target
+        approach = action["sourceStartMs"]
         beats.append({"step": step["id"], "visibleResult": step["visibleResult"], "region": target,
-                      "focusRegion": focus, "observedChange": observation, "sourceResultMs": [start, end],
+                      "focusRegion": focus, "observedChange": observation, "actionEvidence": action,
+                      "actionOutputMs": [approach - origin, action["sourceEndMs"] - origin],
+                      "sourceResultMs": [start, end],
                       "outputResultMs": start - origin, "approachOutputMs": max(0, approach - origin),
                       "requiredHoldMs": hold})
         if lead is not None:

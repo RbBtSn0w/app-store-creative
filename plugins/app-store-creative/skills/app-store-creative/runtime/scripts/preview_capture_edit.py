@@ -3,6 +3,7 @@ from copy import deepcopy
 from fractions import Fraction
 from itertools import groupby
 import math
+from statistics import median
 import subprocess
 import tempfile
 import threading
@@ -74,7 +75,7 @@ def _visible_intervals(matches, holds, source_fps, steps=None):
     return intervals
 
 
-def _planned_trims(edit_plan, results, holds, duration):
+def _planned_trims(edit_plan, results, holds, duration, actions=None):
     length_ms = edit_plan["durationMs"]
     if duration < length_ms:
         raise ValueError(f"The recording provides {duration} ms of the {edit_plan['durationMs']} ms planned. "
@@ -83,10 +84,12 @@ def _planned_trims(edit_plan, results, holds, duration):
     earliest, latest = 0, duration - length_ms
     trims = []
     end = 0
-    for cut, (result_start, _), hold in zip(edit_plan["shots"], results, holds):
+    for index, (cut, (result_start, _), hold) in enumerate(zip(edit_plan["shots"], results, holds)):
         length = cut["durationMs"]
         first = result_start + hold - length
         last = min(duration - length, result_start - cut["leadMs"])
+        if actions is not None:
+            last = min(last, actions[index]["sourceStartMs"])
         if continuous:
             # Each cut constrains the same source origin, relative to its output time.
             earliest, latest = max(earliest, first - end), min(latest, last - end)
@@ -193,7 +196,56 @@ def _caption(text, binding, source, output, duration, fps, *, result_hold=None, 
     raise ValueError(f"{binding['id']}: the caption has no clear slot beside protected UI")
 
 
-def _assemble(plan, task, take, take_id, steps, matches, intervals, source_fps, entry, captions, *, direction=None):
+def _result_times(intervals, tick, duration):
+    return [(math.ceil(first * tick), min(duration, math.floor(last * tick))) for first, last in intervals]
+
+
+def _action_steps(steps, results, take, session, fps, marks):
+    """Calibrate host dispatches against decoded results, or use verified source marks."""
+    reviewed = {}
+    if marks is not None:
+        preview_story.record(marks, ("schemaVersion", "sourceSha256", "steps"), label="action marks")
+        if type(marks["schemaVersion"]) is not int or marks["schemaVersion"] != 1:
+            raise ValueError("Unsupported action marks schema version")
+        if marks["sourceSha256"] != take["sha256"]:
+            raise ValueError("Action marks must match the verified recording hash")
+        reviewed = marks["steps"]
+        if not isinstance(reviewed, dict) or reviewed.keys() - {step["id"] for step in steps}:
+            raise ValueError("Action marks must name steps in the recording task")
+
+    timestamps = {item["step"]: item["dispatchedUptimeMs"] for item in session.get("stepActions", [])}
+    checks = {item["step"]: item["displayUptimeMs"] for item in session.get("frameChecks", [])}
+    offsets = [checks[step["id"]] - start for step, (start, _) in zip(steps, results) if step["id"] in checks]
+    clock = {"status": "unverified", "anchors": len(offsets)}
+    uncertainty = 0
+    if timestamps and len(offsets) >= 2:
+        spread = max(offsets) - min(offsets)
+        if spread <= 50:
+            uncertainty = math.ceil(1000 / fps + spread / 2 + 2)
+            clock.update(status="aligned", residualMs=spread, uncertaintyMs=uncertainty)
+        else:
+            clock.update(residualMs=spread, diagnostic="Action clock drift exceeds 50 ms. Review the source frames.")
+
+    annotated = []
+    for step, (result, _) in zip(steps, results):
+        name = step["id"]
+        if name in reviewed:
+            review = preview_story.record(reviewed[name], ("sourceStartMs", "sourceEndMs"), ("region",), "action mark")
+            evidence = {"method": "frame-review", **review}
+            preview_story.action_interval(evidence, take, result)
+        else:
+            evidence = None
+            if uncertainty and name in timestamps:
+                source_ms = round(timestamps[name] - median(offsets))
+                a, b = source_ms - uncertainty, source_ms + uncertainty
+                if 0 <= a < result and b <= result:
+                    evidence = {"method": "aligned-input", "sourceStartMs": a, "sourceEndMs": b}
+        annotated.append({**step, "actionEvidence": evidence} if evidence else step)
+    return annotated, clock
+
+
+def _assemble(plan, task, take, take_id, steps, matches, intervals, source_fps, entry, captions, *,
+              direction=None, actions=None):
     fps = entry["config"].get("fps", 30)
     length = entry["config"]["duration"]
     total_frames = round(length * fps)
@@ -201,14 +253,21 @@ def _assemble(plan, task, take, take_id, steps, matches, intervals, source_fps, 
     source_tick = Fraction(1000, source_fps)
     output, source = (entry["width"], entry["height"]), (take["width"], take["height"])
     holds = [preview_capture.result_hold_ms(task, i) for i in range(len(steps))]
-    results = [(math.ceil(first * source_tick), min(take["durationMs"], math.floor(last * source_tick)))
-               for first, last in intervals]
+    results = _result_times(intervals, source_tick, take["durationMs"])
+    if actions is None:
+        actions = ([beat["actionEvidence"] for beat in direction["beats"]] if direction else
+                   [step.get("actionEvidence") for step in steps])
+    for step, action, (result_start, _) in zip(steps, actions, results):
+        if action is None:
+            raise ValueError(f"{step['id']}: mark the recorded action before assembling this shot")
+        preview_story.action_interval(action, take, result_start)
     edit_plan = task.get("editPlan")
-    trims = _planned_trims(edit_plan, results, holds, take["durationMs"]) if edit_plan else None
+    trims = _planned_trims(edit_plan, results, holds, take["durationMs"], actions) if edit_plan else None
     shared_camera = edit_plan.get("camera") if edit_plan else None
     intents, bindings, motion_frames = [], [], []
     for index, (step, (first, _)) in enumerate(zip(steps, intervals)):
         hold = holds[index]
+        action = actions[index]
         result_start, result_end = results[index]
         if direction is not None:
             result_end = result_start + hold
@@ -217,12 +276,13 @@ def _assemble(plan, task, take, take_id, steps, matches, intervals, source_fps, 
         else:
             # Leave real transition context around the move into the visible state.
             start = max(0 if index == 0 else bindings[-1]["trim"]["endMs"],
-                        math.floor(first * source_tick - (410 if index == 0 else 690)))
+                        min(action["sourceStartMs"] - 180,
+                            math.floor(first * source_tick - (410 if index == 0 else 690))))
             end = min(result_end, result_start + hold + math.ceil(output_tick * 2))
             if index + 1 < len(steps):
                 end = min(end, math.floor((intervals[index + 1][0] - 1) * source_tick))
-        if start >= result_start or end <= result_start:
-            raise ValueError(f"{step['id']}: could not separate the action and the readable result")
+        if start > action["sourceStartMs"] or end <= result_start:
+            raise ValueError(f"{step['id']}: could not retain the recorded action and the readable result")
         regions = [cue["region"] for cue in step["frameCues"]]
         context = []
         anchor = _bounds(regions)
@@ -249,7 +309,8 @@ def _assemble(plan, task, take, take_id, steps, matches, intervals, source_fps, 
         intent = {"id": name, "scene": task["intent"]["scene"], "purpose": task["intent"]["purpose"],
                   "startState": steps[index - 1]["visibleResult"] if index else task["intent"]["startState"],
                   "action": step["action"], "result": step["visibleResult"], "holdMs": hold}
-        binding = {"id": name, "take": take_id, "actionMs": max(start, result_start - math.ceil(source_tick)),
+        intent = task.get("declaredIntents", {}).get(name, intent)
+        binding = {"id": name, "take": take_id, "actionMs": action["sourceStartMs"], "actionEvidence": action,
                    "trim": {"startMs": start, "endMs": end},
                    "result": {"startMs": result_start, "endMs": result_end, "method": "frame-review",
                               "region": bound},
@@ -259,6 +320,8 @@ def _assemble(plan, task, take, take_id, steps, matches, intervals, source_fps, 
                    "highlights": [{"startMs": result_start, "endMs": highlight_end,
                                    "region": _emphasis(region, source),
                                    "style": "success" if index == len(steps) - 1 else "accent"} for region in highlights]}
+        if hold != intent["holdMs"]:
+            binding["holdMs"] = hold
         if direction is not None:
             direction["beats"][index]["highlights"] = binding["highlights"]
         motion_frames.append(preview_story._shot_bounds(binding, intent, take, fps)[1])
@@ -287,7 +350,8 @@ def _assemble(plan, task, take, take_id, steps, matches, intervals, source_fps, 
         else:
             planned_context = planned.get("contextRegions", [])
             result = binding["result"]
-            frame = _bounds([result["region"], *planned_context])
+            action_region = binding["actionEvidence"].get("region", result["region"])
+            frame = _bounds([result["region"], action_region, *planned_context])
             checkpoint = (result["region"], result["startMs"] - binding["trim"]["startMs"], holds[index])
             binding["camera"] = _camera(source, output, frame, not index, math.floor(duration),
                                         checkpoint=checkpoint if planned_context else None)
@@ -301,7 +365,7 @@ def _assemble(plan, task, take, take_id, steps, matches, intervals, source_fps, 
                 "poster": {"shot": last["id"], "sourceMs": poster}}}}
 
 
-def assemble(core, spec, shot, artifact, captions=None, duration=None):
+def assemble(core, spec, shot, artifact, captions=None, duration=None, *, action_marks=None):
     entry, plan = preview_capture.resolve(core, preview_capture.specification(core.paths.project, spec))
     task = preview_capture.task_for(plan, shot)
     steps = task.get("steps", [])
@@ -344,26 +408,32 @@ def assemble(core, spec, shot, artifact, captions=None, duration=None):
     holds = [preview_capture.result_hold_ms(task, i) for i in range(len(steps))]
     intervals = _visible_intervals(step_matches, holds, source_fps, steps)
     take = {"source": evidence["source"], "sha256": registered["sha256"], **facts, "locale": entry["locale"],
-            "target": entry["target"], "revision": plan["sourceRevision"], "provenance": "native",
+            "target": entry["target"], "revision": evidence["capturedRevision"], "provenance": "native",
             "captureFingerprint": task["fingerprint"]}
     sensitive = [area for known in core.config["previewStory"]["takes"].values()
                  if known["sha256"] == take["sha256"] for area in known.get("sensitive", [])]
     if sensitive:
         take["sensitive"] = sensitive
+    import preview_director
     direction = None
-    if edit_plan and edit_plan.get("strategy") == "evidence":
-        import preview_director
-        size = take["width"], take["height"]
-        activities = preview_director.changes(path, count, source_fps, size, tools)
-        results = [(math.ceil(first * Fraction(1000, source_fps)),
-                    min(take["durationMs"], math.floor(last * Fraction(1000, source_fps)))) for first, last in intervals]
+    size = take["width"], take["height"]
+    results = _result_times(intervals, Fraction(1000, source_fps), take["durationMs"])
+    steps, action_clock = _action_steps(steps, results, take, evidence["session"], source_fps, action_marks)
+    auto_direct = edit_plan and edit_plan.get("strategy") == "evidence"
+    activities = (preview_director.changes(path, count, source_fps, size, tools)
+                  if auto_direct or any("actionEvidence" not in step for step in steps) else [])
+    if auto_direct:
         edit_plan, direction = preview_director.direct(edit_plan, steps, results, holds, activities, take, entry)
         task = {**task, "editPlan": edit_plan}
+        actions = [beat["actionEvidence"] for beat in direction["beats"]]
+    else:
+        actions, _ = preview_director.action_windows(steps, results, holds, activities, take)
     if digest(path) != take["sha256"]:
         raise ValueError("Recording changed while reviewing decoded frames")
     tools.verify()
     story = _assemble(plan, task, take, "capture-" + artifact, steps, region_matches, intervals,
-                      source_fps, entry, captions, direction=direction)
+                      source_fps, entry, captions, direction=direction, actions=actions)
     compiled = preview_story.compile_variant(story, entry)
     return {"story": story, "entry": entry, "plan": compiled, "capture": artifact, "receipt": evidence["receipt"],
+            "actionClock": action_clock, "requestedRevision": evidence["requestedRevision"],
             **({"editPlan": edit_plan} if edit_plan else {}), **({"direction": direction} if direction else {})}

@@ -7,6 +7,8 @@ type Shot = {
   sourceStartMs: number; sourceEndMs: number; outputStartMs: number; outputEndMs: number;
   resultOutputMs: number; holdMs: number; reuseReason?: string; overlays: { kind: string }[];
   resultRegion: [number, number, number, number];
+  actionEvidence?: { method: string; sourceStartMs: number; sourceEndMs: number };
+  orientationReview?: { source: string; target: string };
 };
 type Plan = { story: string; width: number; height: number; duration: number; fps: number; posterSeconds: number; shots: Shot[] };
 type Variant = { key: string; locale: string; target: string; plan?: Plan; error?: string };
@@ -18,17 +20,27 @@ type Draft = {
   id: string; key: string; plan: Plan; revisionId?: string; baseRevision: string;
   matchesSaved: boolean;
   elapsedSeconds: number; cache: { video: boolean; poster: boolean };
-  captureId?: string; hasRecipe?: boolean;
+  captureId?: string; hasRecipe?: boolean; recipeSha256?: string; recipeError?: string;
+  baseDraftId?: string; assemblySeconds?: number;
   direction?: { brief: string; wideFallback: boolean; beats: DirectionBeat[] };
 };
 type Proposal = {
   id: string; key: string; decision: string; reason: string; baseRevision: string;
+  baseDraftId?: string; acceptedDraft?: string;
   impact: { shots: { id: string; beforeMs: [number, number]; afterMs: [number, number] }[]; posterChanged: boolean };
 };
-type ReviewNote = { id: string; draft: string; shot: string; outputMs: number; text: string };
+type ReviewNote = { id: string; draft: string; shot: string; outputMs: number; outputFrame?: number; text: string };
+type Application = { id: string; proposal: string; status: 'applied' | 'restored' | 'conflict'; restoreOf?: string; reason?: string };
+type ApplicationPlan = {
+  id: string; proposal: string; variant: string; revision: string; previewDigest: string; restoreOf?: string;
+  scope: { platform: string; locale: string; target: string };
+  beforeVariant: unknown; afterVariant: unknown; takes: Record<string, unknown>;
+};
 type Review = {
   story: { id: string; benefit: string } | null;
   revision: string; variants: Variant[]; drafts?: Draft[]; proposals?: Proposal[]; notes?: ReviewNote[];
+  applications?: Application[];
+  repeatedBeats?: string[][];
   sharedTakes?: { sha256: string; variants: string[] }[];
 };
 
@@ -48,6 +60,15 @@ export function matchingBeat(source: BeatTimes, destination: BeatTimes, time: nu
     : [source.resultOutputMs, source.outputEndMs, destination.resultOutputMs, destination.outputEndMs];
   const proportion = Math.max(0, Math.min(1, (time - start) / Math.max(1, end - start)));
   return correspondingStart + proportion * (correspondingEnd - correspondingStart);
+}
+
+export function outputFrameAt(ms: number, { duration, fps }: Pick<Plan, 'duration' | 'fps'>) {
+  return Math.min(Math.round(duration * fps) - 1, Math.max(0, Math.floor(ms * fps / 1000 + 0.000001)));
+}
+
+export function frameSeekSeconds(frame: number, fps: number) {
+  // Browser seek times can be rounded to microseconds. Seek inside the frame.
+  return (frame + 0.5) / fps;
 }
 
 async function query(payload?: unknown, revision?: string) {
@@ -72,6 +93,7 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
   const [time, setTime] = useState(0);
   const [compact, setCompact] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [application, setApplication] = useState<ApplicationPlan>();
   const primary = useRef<HTMLVideoElement>(null);
   const secondary = useRef<HTMLVideoElement>(null);
   const refresh = useCallback(async () => {
@@ -92,19 +114,27 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
   const notes = review?.notes?.filter(item => item.draft === draft?.id) ?? [];
   const locked = dirty || !!working;
   const playingPlan = draft?.plan;
-  const canRevise = !!variant?.plan && !draft?.captureId;
+  const canRevise = !!draft?.recipeSha256;
 
   function seek(ms: number) {
     if (!primary.current || !playingPlan) return;
-    const end = playingPlan.duration * 1000 - 1000 / playingPlan.fps;
-    const at = Math.max(0, Math.min(end, ms));
-    primary.current.currentTime = at / 1000;
+    const frame = outputFrameAt(ms, playingPlan);
+    const at = frame * 1000 / playingPlan.fps;
+    primary.current.currentTime = frameSeekSeconds(frame, playingPlan.fps);
     setTime(at);
+    alignComparison(at);
+  }
+
+  function alignComparison(at: number) {
+    if (!playingPlan || !compare || !secondary.current || secondary.current.readyState === 0) return;
     const beat = playingPlan.shots.find(item => item.outputStartMs <= at && at < item.outputEndMs);
-    const corresponding = beat && compare?.plan.shots.find(item => item.id === beat.id);
-    if (secondary.current && beat && corresponding) {
-      secondary.current.currentTime = Math.min(compare!.plan.duration - 1 / compare!.plan.fps,
-        matchingBeat(beat, corresponding, at) / 1000);
+    const corresponding = beat && compare.plan.shots.find(item => item.id === beat.id);
+    if (beat && corresponding) {
+      const frame = outputFrameAt(matchingBeat(beat, corresponding, at), compare.plan);
+      const target = frameSeekSeconds(frame, compare.plan.fps);
+      if (Math.abs(secondary.current.currentTime - target) >= 0.5 / compare.plan.fps) {
+        secondary.current.currentTime = target;
+      }
     }
   }
 
@@ -118,7 +148,16 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
         setVariantKey(result.key); setDraftId(result.id); setTime(0);
       }
       if (payload.action === 'note') setFeedback('');
-      if (payload.action === 'decision' && payload.decision !== 'discarded') {
+      if (payload.action === 'apply-plan') setApplication(result);
+      if (payload.action === 'apply') {
+        setApplication(undefined);
+        if (result.status === 'conflict') throw new Error(result.reason || 'The project recipe changed');
+        await onConfigChanged();
+      }
+      if (payload.action === 'decision' && payload.decision === 'accepted' && result.draft) {
+        setDraftId(result.draft);
+      }
+      if (payload.action === 'decision' && payload.decision === 'restored') {
         await onConfigChanged();
         setDraftId('');
         setTime(0);
@@ -126,7 +165,11 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
       await refresh();
       setMessage(rendered
         ? (result.cache.video ? 'Draft ready · verified video reused' : 'Draft ready')
-        : payload.action === 'note' ? 'Note saved for the Agent' : 'Revision saved');
+        : payload.action === 'note' ? 'Note saved for the Agent'
+        : payload.action === 'apply-plan' ? ''
+        : payload.action === 'apply' ? (result.status === 'restored' ? 'Project recipe restored' : 'Applied to the project recipe')
+        : payload.action === 'decision' && payload.decision === 'accepted' ? 'Draft accepted for Studio review'
+        : 'Revision saved');
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -135,12 +178,13 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
   }
 
   function propose(edit: Record<string, unknown>, reason: string) {
-    if (variant) void action({ action: 'propose', variant: variant.key, edit, reason }, 'Checking proposal…');
+    if (draft?.recipeSha256) void action({ action: 'propose', variant: draft.key, draft: draft.id,
+      recipeSha256: draft.recipeSha256, edit, reason }, 'Checking proposal…');
   }
 
   function renderDraft(proposal: Proposal | null) {
     if (!variant) return;
-    if (proposal && draft) setComparison(draft.id);
+    if (proposal) setComparison(proposal.baseDraftId ?? draft?.id ?? '');
     void action({ action: 'draft', variant: variant.key, proposal: proposal?.id ?? null }, 'Rendering draft…');
   }
 
@@ -170,7 +214,7 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
       <div className="flex flex-wrap items-end gap-4 p-4 rounded-xl border border-white/10 bg-white/5">
         <label className="min-w-52 text-xs text-white/70">Language and device
           <select value={variant?.key ?? ''} onChange={event => {
-            setVariantKey(event.target.value); setDraftId(''); setTime(0);
+            setVariantKey(event.target.value); setDraftId(''); setApplication(undefined); setTime(0);
           }}>
             {!variant && <option value="">No declared variants</option>}
             {review.variants.map(item => <option key={item.key}>{item.key}</option>)}
@@ -207,20 +251,29 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
               <video key={draft.id} ref={primary} src={url(draft.id, 'video')}
                 poster={url(draft.id, 'poster')} controls playsInline muted preload="metadata" aria-label="Current App Preview draft"
                 className={'rounded-lg bg-black w-full mx-auto ' + (compact ? 'max-w-80' : 'max-h-[510px]')}
-                onTimeUpdate={event => setTime(event.currentTarget.currentTime * 1000)}
+                onTimeUpdate={event => {
+                  const at = event.currentTarget.currentTime * 1000;
+                  setTime(at);
+                  if (secondary.current?.paused) alignComparison(at);
+                }}
                 onError={() => setError('Could not play this draft. Refresh or render it again.')} />
               {compare && <video key={compare.id} ref={secondary} src={url(compare.id, 'video')}
                 poster={url(compare.id, 'poster')} controls playsInline muted preload="metadata" aria-label="Comparison App Preview draft"
+                onLoadedMetadata={() => alignComparison(time)}
                 className={'rounded-lg bg-black w-full mx-auto ' + (compact ? 'max-w-80' : 'max-h-[510px]')} />}
             </div>
+            {compare && shot && !compare.plan.shots.some(item => item.id === shot.id) &&
+              <p className="text-xs text-amber-200">This comparison draft has no matching beat.</p>}
             <label className="block text-sm">Timeline <span className="font-mono text-indigo-200 ml-2">{stamp(time)} / {stamp(plan.duration * 1000)}</span>
-              <input className="block w-full" type="range" min={0} max={plan.duration * 1000} step={1000 / plan.fps}
-                value={Math.min(time, plan.duration * 1000)} onChange={event => seek(Number(event.target.value))} />
+              <input className="block w-full" type="range" min={0} max={Math.round(plan.duration * plan.fps) - 1} step={1}
+                value={outputFrameAt(time, plan)} onChange={event => seek(Number(event.target.value) * 1000 / plan.fps)} />
             </label>
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => { primary.current?.pause(); seek((Math.round(time * plan.fps / 1000) - 1) * 1000 / plan.fps); }}>Previous frame</button>
-              <button type="button" onClick={() => { primary.current?.pause(); seek((Math.round(time * plan.fps / 1000) + 1) * 1000 / plan.fps); }}>Next frame</button>
-              <button type="button" disabled={locked} onClick={() => propose({ kind: 'poster', outputMs: Math.floor(time) }, 'Use the reviewed frame for the poster')}>Choose this poster</button>
+              <button type="button" onClick={() => { primary.current?.pause(); seek((outputFrameAt(time, plan) - 1) * 1000 / plan.fps); }}>Previous frame</button>
+              <button type="button" onClick={() => { primary.current?.pause(); seek((outputFrameAt(time, plan) + 1) * 1000 / plan.fps); }}>Next frame</button>
+              <button type="button" disabled={locked || !canRevise} onClick={() => propose({ kind: 'poster',
+                outputFrame: outputFrameAt((primary.current?.currentTime ?? time / 1000) * 1000, plan) },
+              'Use the reviewed frame for the poster')}>Choose this poster</button>
             </div>
             <details className="text-sm">
               <summary className="cursor-pointer">Poster and representative frames</summary>
@@ -232,12 +285,15 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
           </> : <p className="text-sm text-white/65">Render this variant to review the actual composition and poster.</p>}
           <div className="flex flex-wrap justify-between gap-3 text-xs text-white/60">
             <p>{plan.width} × {plan.height} · {plan.fps} fps{draft ? ' · ' + draft.elapsedSeconds + ' s production' : ''}</p>
+            {draft?.assemblySeconds !== undefined && <p>{draft.assemblySeconds} s frame analysis and assembly</p>}
             {draft?.hasRecipe && <a className="text-indigo-200" href={api + '/' + encodeURIComponent(draft.id) + '/recipe'}
               download="preview-draft-recipe.json">Download editable recipe</a>}
           </div>
+          {draft?.recipeError && <p role="status" className="text-xs text-amber-200">Render a new draft to revise this recipe.</p>}
         </div>
         <aside className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-4">
           <h3 className="font-semibold">Shots</h3>
+          {!!review.repeatedBeats?.length && <p className="text-xs text-amber-200">Review repeated actions and results in {review.repeatedBeats.map(group => group.join(', ')).join(' · ')}.</p>}
           {draft?.direction && <p className="text-xs text-white/75">{draft.direction.brief}</p>}
           <ol className="space-y-2">
             {plan.shots.map(item => {
@@ -247,6 +303,8 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
               <p className="text-xs mt-1 text-white/65">{item.startState}</p>
               <p className="text-xs mt-2 text-white/80">{item.result}</p>
               <p className="text-xs mt-1 text-white/60">{item.take}{item.reuseReason ? ' · ' + item.reuseReason : ''}</p>
+              {item.actionEvidence && <p className="text-xs mt-1 text-white/65">Action evidence {stamp(item.actionEvidence.sourceStartMs)}–{stamp(item.actionEvidence.sourceEndMs)} in source</p>}
+              {item.orientationReview && <p className="text-xs mt-1 text-amber-200">{item.orientationReview.source} take in a {item.orientationReview.target} preview. Review the result in the small player.</p>}
               {item.resultRegion[3] * 320 / plan.width < 9 && <p className="text-xs mt-1 text-amber-200">Inspect the result in the small player.</p>}
               {direction && <details className="mt-2 text-xs text-white/80">
                 <summary className="cursor-pointer">Frame evidence and direction</summary>
@@ -271,7 +329,8 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
         <section className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-3" aria-label="Time-coded notes">
           <h3 className="font-semibold">Notes at {stamp(time)}</h3>
           <form onSubmit={event => {
-            event.preventDefault(); void action({ action: 'note', draft: draft.id, outputMs: Math.min(Math.floor(time), draft.plan.duration * 1000 - 1), text: feedback }, 'Saving note…');
+            event.preventDefault(); void action({ action: 'note', draft: draft.id,
+              outputFrame: outputFrameAt((primary.current?.currentTime ?? time / 1000) * 1000, draft.plan), text: feedback }, 'Saving note…');
           }}>
             <label className="text-xs text-white/75">What should change?
               <textarea rows={2} maxLength={2000} required value={feedback} onChange={event => setFeedback(event.target.value)} />
@@ -280,7 +339,8 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
           </form>
           <ul className="space-y-2">
             {notes.map(item => <li key={item.id} className="text-sm flex items-start gap-2 break-words">
-              <button type="button" className="text-xs shrink-0" onClick={() => seek(item.outputMs)}>{stamp(item.outputMs)} · {item.shot}</button>
+              <button type="button" className="text-xs shrink-0" onClick={() => seek(item.outputFrame === undefined
+                ? item.outputMs : item.outputFrame * 1000 / draft.plan.fps)}>{stamp(item.outputMs)} · {item.shot}</button>
               <span>{item.text}</span>
             </li>)}
           </ul>
@@ -317,31 +377,59 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
       {!!proposals.length && <section className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-3" aria-label="Revision history">
         <h3 className="font-semibold">Revisions</h3>
         <ul className="space-y-3">{proposals.map(proposal => {
-          const rendered = drafts.find(item => item.revisionId === proposal.id);
+          const rendered = drafts.find(item => item.id === proposal.acceptedDraft)
+            ?? drafts.find(item => item.revisionId === proposal.id);
+          const pinned = !!proposal.baseDraftId;
+          const applied = pinned && review.applications?.find(item => item.proposal === proposal.id && item.status === 'applied'
+            && !review.applications?.some(record => record.restoreOf === item.id && record.status === 'restored'));
+          const canAccept = pinned && draft?.revisionId === proposal.id;
           return <li key={proposal.id} className="rounded-lg border border-white/10 p-3 space-y-2">
-            <div className="text-sm font-medium">{proposal.reason} <span className="ml-2 text-xs text-white/60">{proposal.decision}</span></div>
+            <div className="text-sm font-medium">{proposal.reason} <span className="ml-2 text-xs text-white/60">{applied ? 'Applied' : proposal.decision === 'accepted' && pinned ? 'Accepted in Studio' : proposal.decision}</span></div>
             <ul className="text-xs text-white/65 space-y-1">{proposal.impact.shots.map(item => <li key={item.id}>
               {item.id} · {item.beforeMs.map(stamp).join('–')} → {item.afterMs.map(stamp).join('–')}
             </li>)}</ul>
             {proposal.impact.posterChanged && <p className="text-xs text-white/65">Poster frame changes.</p>}
             <div className="flex flex-wrap gap-2">
               {rendered && <button type="button" onClick={() => {
-                setComparison(drafts.find(item => item.matchesSaved && item.id !== rendered.id)?.id
+                setComparison(proposal.baseDraftId ?? drafts.find(item => item.matchesSaved && item.id !== rendered.id)?.id
                   ?? (draft?.id !== rendered.id ? draft?.id : '') ?? '');
                 setDraftId(rendered.id); setTime(0);
               }}>Review revision</button>}
               {proposal.decision === 'pending' && <>
-                <button type="button" disabled={locked || proposal.baseRevision !== review.revision}
+                <button type="button" disabled={locked || (!pinned && proposal.baseRevision !== review.revision)}
                   onClick={() => renderDraft(proposal)}>Render proposal</button>
-                <button type="button" className="primary" disabled={locked || !rendered || proposal.baseRevision !== review.revision}
-                  onClick={() => { void action({ action: 'decision', decision: 'accepted', proposal: proposal.id }, 'Accepting revision…'); }}>Accept revision</button>
+                {pinned && <button type="button" className="primary" disabled={locked || !canAccept}
+                  onClick={() => { void action({ action: 'decision', decision: 'accepted', proposal: proposal.id, draft: draft?.id }, 'Accepting reviewed draft…'); }}>Accept reviewed draft</button>}
                 <button type="button" disabled={locked} onClick={() => { void action({ action: 'decision', decision: 'discarded', proposal: proposal.id }, 'Discarding proposal…'); }}>Discard proposal</button>
               </>}
-              {proposal.decision === 'accepted' && <button type="button" disabled={locked}
+              {proposal.acceptedDraft && !applied && <button type="button" className="primary" disabled={locked}
+                onClick={() => { void action({ action: 'apply-plan', proposal: proposal.id }, 'Checking application scope…'); }}>Review application</button>}
+              {applied && pinned && <button type="button" disabled={locked}
+                onClick={() => { void action({ action: 'apply-plan', proposal: proposal.id, restoreOf: applied.id }, 'Checking restoration scope…'); }}>Review restoration</button>}
+              {proposal.decision === 'accepted' && !pinned && <button type="button" disabled={locked}
                 onClick={() => { void action({ action: 'decision', decision: 'restored', proposal: proposal.id }, 'Restoring earlier recipe…'); }}>Restore earlier recipe</button>}
             </div>
           </li>;
         })}</ul>
+      </section>}
+      {application && <section className="rounded-xl border border-indigo-400/50 bg-indigo-500/10 p-4 space-y-3" aria-label="Review project recipe changes">
+        <h3 className="font-semibold">{application.restoreOf ? 'Restore the previous project recipe' : 'Apply the accepted draft to the project'}</h3>
+        <p className="text-sm">{application.scope.platform} · {application.scope.locale} · {application.scope.target}</p>
+        <details className="text-sm">
+          <summary className="cursor-pointer">Inspect the recipe changes</summary>
+          <pre className="mt-2 max-h-56 overflow-auto text-xs">{JSON.stringify({
+            before: application.beforeVariant, after: application.afterVariant, takes: application.takes,
+          }, null, 2)}</pre>
+        </details>
+        {application.revision !== review.revision && <p role="alert" className="text-sm text-amber-200">Project changed. Review the current scope again.</p>}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="primary" disabled={locked || application.revision !== review.revision}
+            onClick={() => { void action({ action: 'apply', proposal: application.proposal, operation: application.id,
+              previewDigest: application.previewDigest, restoreOf: application.restoreOf }, 'Saving the reviewed project recipe…'); }}>
+            {application.restoreOf ? 'Restore project recipe' : 'Apply to project'}
+          </button>
+          <button type="button" disabled={!!working} onClick={() => setApplication(undefined)}>Cancel</button>
+        </div>
       </section>}
     </div>}
   </section>;

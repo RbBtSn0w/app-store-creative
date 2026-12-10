@@ -1,4 +1,7 @@
 """Inspect confined recording bytes and normalize optional timing evidence."""
+from bisect import bisect_left
+from fractions import Fraction
+import json
 import math
 from pathlib import Path
 import re
@@ -31,6 +34,7 @@ def demuxer(path):
 
 def media_probe(path, tools=None):
     from produce_app_preview import probe_media
+    from preview_story import orientation
     probe = probe_media(path, tools, ("-protocol_whitelist", "file", "-f", demuxer(path)))
     videos = [s for s in probe["streams"] if s.get("codec_type") == "video"]
     if len(videos) != 1 or videos[0].get("disposition", {}).get("attached_pic"):
@@ -42,7 +46,8 @@ def media_probe(path, tools=None):
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Take has no usable video duration")
     facts = {"width": video["width"], "height": video["height"],
-             "durationMs": math.floor(duration * 1000 + 0.000001), "timeBase": video["time_base"]}
+             "durationMs": math.floor(duration * 1000 + 0.000001), "timeBase": video["time_base"],
+             "orientation": orientation(video["width"], video["height"])}
     return probe, facts
 
 
@@ -74,13 +79,25 @@ def trial_clip(path, duration_ms=None, tools=None):
     check_duration = min(duration_ms / 1000, 5)
     args = ["-hide_banner", "-nostdin", "-v", "info", "-xerror",
             "-protocol_whitelist", "file", "-f", demuxer(path), "-i", str(path),
-            "-t", str(check_duration), "-an", "-vf", "blackdetect=d=0.4:pix_th=0.10", "-f", "null", "-"]
-    run = subprocess.run([tools.paths["ffmpeg"], *args], check=True, capture_output=True, text=True, timeout=30)
+            "-t", str(check_duration), "-an", "-vf",
+            "blackdetect=d=0.4:pix_th=0.10,fps=3,scale=160:96:flags=area,format=gray",
+            "-threads:v", "1", "-f", "rawvideo", "-"]
+    run = subprocess.run([tools.paths["ffmpeg"], *args], check=True, capture_output=True, timeout=30)
     black = [[float(a), float(b)] for a, b in
-             re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", run.stderr)]
+             re.findall(rb"black_start:([\d.]+) black_end:([\d.]+)", run.stderr)]
+    frame_size = 160 * 96
+    if len(run.stdout) % frame_size:
+        raise ValueError("Short trial decoder returned an incomplete frame")
+    visible = 0
+    for offset in range(0, len(run.stdout), frame_size):
+        frame = run.stdout[offset:offset + frame_size]
+        floor = min(frame)
+        if sum(pixel >= floor + 32 for pixel in frame) >= 4:
+            visible += 1
     tools.verify()
     return {"sampledSeconds": check_duration, "blackIntervals": black,
-            "status": "review-window-and-state" if not black else "check-screen-consent-and-window"}
+            "visibleContent": visible >= 2,
+            "status": "review-window-and-state" if visible >= 2 else "check-screen-consent-and-window"}
 
 
 def source_hashes(root, plan):
@@ -92,6 +109,52 @@ def source_hashes(root, plan):
         if hashes[take["source"]] != take["sha256"]:
             raise ValueError(f"Take {take['source']} changed; inspect and rebind the dependent shots")
     return hashes
+
+
+def source_frame_position(timestamps, time_base, shot, fps, output_frame):
+    """Trace the trim, retiming and nearest-PTS frame choice used by the producer."""
+    if (not timestamps or any(type(pts) is not int for pts in timestamps)
+            or any(right < left for left, right in zip(timestamps, timestamps[1:]))):
+        raise ValueError("Decoded source frames have no ordered presentation clock")
+    tick = Fraction(time_base)
+    origin = timestamps[0]
+    start = Fraction(str(shot["sourceStartMs"])) / 1000
+    duration = (Fraction(str(shot["sourceEndMs"])) / 1000) - start
+    trim_start = origin + math.floor(start / tick + Fraction(1, 2))
+    first = bisect_left(timestamps, trim_start)
+    first_output = round(shot["outputStartMs"] * fps / 1000)
+    stop_output = round(shot["outputEndMs"] * fps / 1000)
+    if first == len(timestamps) or not first_output <= output_frame < stop_output:
+        raise ValueError("Composed frame has no decoded source in its shot")
+    moving = stop_output - first_output - shot.get("resultStillFrames", 0)
+    selected = min(output_frame - first_output, moving - 1)
+    trim_stop = timestamps[first] + math.floor(duration / tick + Fraction(1, 2))
+    index = first
+    for candidate in range(first + 1, len(timestamps)):
+        pts = timestamps[candidate]
+        retimed = int((pts - timestamps[first]) / shot["speed"])
+        if pts >= trim_stop or math.floor(retimed * tick * fps + Fraction(1, 2)) > selected:
+            break
+        index = candidate
+    pts = timestamps[index]
+    return {"sourceMs": round((pts - origin) * tick * 1000), "sourcePts": pts, "sourceFrame": index,
+            "sourceTimeBase": time_base, "sourceTiming": "decoded"}
+
+
+def decoded_source_position(path, take, shot, fps, output_frame):
+    tools = MediaTools(("ffprobe",))
+    limit = math.ceil(shot["sourceEndMs"] / 1000) + 1
+    try:
+        decoded = subprocess.run([tools.paths["ffprobe"], "-v", "error", "-protocol_whitelist", "file",
+                                  "-f", demuxer(Path(take["source"])), "-select_streams", "v:0",
+                                  "-read_intervals", f"%+{limit}", "-show_frames",
+                                  "-show_entries", "frame=best_effort_timestamp", "-of", "json", str(path)],
+                                 check=True, capture_output=True, timeout=30)
+    except subprocess.SubprocessError:
+        raise ValueError("Could not verify decoder timestamps for the reviewed moment") from None
+    timestamps = [frame.get("best_effort_timestamp") for frame in json.loads(decoded.stdout).get("frames", [])]
+    tools.verify()
+    return source_frame_position(timestamps, take["timeBase"], shot, fps, output_frame)
 
 
 def discover(root, directories):
