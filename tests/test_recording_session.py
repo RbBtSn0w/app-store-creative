@@ -42,8 +42,11 @@ class RecordingSessionTests(unittest.TestCase):
                 if checkpoint == "copied":
                     evidence = recording_session.record(command, flag, task, driver=driver)
                     if minimum:
-                        self.assertGreaterEqual(times["finalizing"] - times["ready"] + task["leadMs"] / 1000,
-                                                minimum / 1000)
+                        elapsed = sum(evidence[field] for field in (
+                            "readyAfterNativeStartMs", "outcomeReceivedMs", "stopAfterOutcomeMs",
+                        ))
+                        # The receipt rounds three intervals independently to milliseconds.
+                        self.assertGreaterEqual(elapsed, minimum - 1)
                     self.assertEqual(evidence["clock"], "driver-receipt-monotonic")
                     self.assertEqual(evidence["outcome"], "copied")
                     self.assertGreaterEqual(time.monotonic() - times["holding"], 0.14)
