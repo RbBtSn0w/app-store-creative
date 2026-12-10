@@ -14,9 +14,11 @@ import recording_session
 
 
 class RecordingSessionTests(unittest.TestCase):
-    def _drive(self, checkpoint):
+    def _drive(self, checkpoint, minimum=0):
         task = {"shot": "copy", "ready": "preview-visible", "outcome": "copied",
                 "leadMs": 40, "actionTimeoutMs": 650, "holdMs": 100, "tailMs": 50}
+        if minimum:
+            task["editPlan"] = {"durationMs": minimum}
         read_fd, write_fd = os.pipe()
         with tempfile.TemporaryDirectory() as directory, os.fdopen(read_fd, "rb") as driver, os.fdopen(write_fd, "wb") as sink:
             flag = Path(directory).resolve() / "capture.stop"
@@ -39,6 +41,9 @@ class RecordingSessionTests(unittest.TestCase):
                 command = [sys.executable, "-c", script]
                 if checkpoint == "copied":
                     evidence = recording_session.record(command, flag, task, driver=driver)
+                    if minimum:
+                        self.assertGreaterEqual(times["finalizing"] - times["ready"] + task["leadMs"] / 1000,
+                                                minimum / 1000)
                     self.assertEqual(evidence["clock"], "driver-receipt-monotonic")
                     self.assertEqual(evidence["outcome"], "copied")
                     self.assertGreaterEqual(time.monotonic() - times["holding"], 0.14)
@@ -50,6 +55,9 @@ class RecordingSessionTests(unittest.TestCase):
 
     def test_stops_after_confirmed_outcome_holds(self):
         self._drive("copied")
+
+    def test_does_not_stop_before_the_planned_source_duration(self):
+        self._drive("copied", minimum=450)
 
     def test_wrong_outcome_stops_without_claiming_success(self):
         self._drive("wrong-checkpoint")

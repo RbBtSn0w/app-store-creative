@@ -34,11 +34,27 @@ class PreviewCapturePlanTests(unittest.TestCase):
                 for name, checkpoint, hold in [('prepare', 'prepared', 650), ('review', 'shown', 1500),
                                                ('copy', spec['tasks'][0]['outcome'], 0)]])
             captured = preview_capture.plan(Path(directory).resolve(), story, ENTRY, spec)['tasks'][0]
+            story['shots'][1]['result'] = 'A revised visible result'
+            changed = preview_capture.plan(Path(directory).resolve(), story, ENTRY, spec)['tasks'][0]
+            self.assertNotEqual(changed['fingerprint'], captured['fingerprint'])
+            story['shots'][1]['purpose'] = 'An editorial-only change'
+            edited = preview_capture.plan(Path(directory).resolve(), story, ENTRY, spec)['tasks'][0]
+            self.assertEqual(edited['fingerprint'], changed['fingerprint'])
             self.assertEqual(captured['covers'], ['prepare', 'review', 'copy'])
             self.assertEqual([preview_capture.result_hold_ms(captured, i) for i in range(3)], [650, 1500, 1700])
             spec['tasks'][0]['covers'] = ['prepare', 'copy', 'review']
             with self.assertRaisesRegex(ValueError, 'story order'):
                 preview_capture.plan(Path(directory).resolve(), story, ENTRY, spec)
+
+    def test_capture_publishes_the_assembly_minimum_intermediate_hold(self):
+        story, spec = example_story(), brief()
+        spec["tasks"][0]["steps"] = [
+            {"id": name, "action": name, "checkpoint": checkpoint, "visibleResult": checkpoint, "holdMs": 0}
+            for name, checkpoint in [("open", "shown"), ("copy", "copied")]
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            task = preview_capture.plan(Path(directory).resolve(), story, ENTRY, spec)["tasks"][0]
+        self.assertEqual([step["holdMs"] for step in task["steps"]], [500, 0])
 
     def test_reuses_only_verified_compatible_footage(self):
         with tempfile.TemporaryDirectory() as directory:

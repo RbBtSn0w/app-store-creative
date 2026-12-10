@@ -77,8 +77,8 @@ An Agent with loopback HTTP access can drive the same Studio entry without a rel
 | POST `/api/preview-capture` | `{"action":"windows","spec":"capture.json","planId":"…"}` |
 | POST `/api/preview-capture` | `{"action":"start","spec":"capture.json","planId":"…","shot":"copy","windowId":42,"ready":"selection-ready","confirm":"RECORD"}`. Optional `retake` and `retryOf`. |
 | GET `/api/preview-capture` | Current `capture` or null. Wait for `phase: "ready"` and retain its `id`. |
-| POST `/api/preview-capture` | `{"action":"action","session":"…"}` just before the first UI action. |
-| POST `/api/preview-capture` | `{"action":"result","session":"…","checkpoint":"copied-confirmation-visible","observations":[…]}` after seeing the final outcome. |
+| POST `/api/preview-capture` | `{"action":"action","session":"…"}` Wait for phase `driving` before performing the first UI action. |
+| POST `/api/preview-capture` | `{"action":"result","session":"…","checkpoint":"copied-confirmation-visible","observations":[…]}` after seeing the final outcome when `finishOnFrameCue` is false. |
 | POST `/api/preview-capture` | `{"action":"cancel","session":"…"}` to stop an active take before finalization. |
 
 Use `Content-Type: application/json` for writes. Reload the plan on a conflict if configuration, footage or acquisition inputs changed. Poll through `succeeded`, `failed` or `cancelled`. Successful status returns the managed capture and evidence artifact IDs. The current session is transient and its attempt, media and receipt are retained by the project lifecycle. Consumer-specific launch, fixture reset, interaction and result checks run in the Agent's own driver. The macOS adapter acquires ownership of the target window and the shared foreground driver across projects, checks window identity and aspect ratio, then verifies a short clip before sending readiness. An unsuccessful trial ends the attempt before task actions start.
@@ -94,14 +94,14 @@ creative preview record-shot --repo "$PROJECT" --spec capture.json --shot copy \
 
 Use the plan's `reuse`, `review-existing`, and `capture` decisions to choose the work. Review compatible legacy footage against the task before scheduling a new recording. Locate the control, prepare the action, and verify the exact starting checkpoint on the real UI before invoking `record-shot`. Queue deterministic consumer actions for the ready signal where available. The consumer can reset to the checkpoint to retake a later shot independently.
 
-Run `record-shot` with an open stdin pipe. It writes progress records prefixed with `CAPTURE_EVENT ` to stderr and the final JSON to stdout. Wait for the `ready` record and use its session value in the following input messages. Send the action message before driving the product. Send the result message once the expected state is visible. A click alone supplies action evidence.
+Run `record-shot` with an open stdin pipe. It writes progress records prefixed with `CAPTURE_EVENT ` to stderr and the final JSON to stdout. Wait for the `ready` record and use its session value in the following input messages. Send the action message and wait for the recorder's `action` progress record before driving the product. When `finishOnFrameCue` is true, wait for the recorder to confirm and hold the final visible checkpoint. Otherwise, send the result message once the expected state is visible.
 
 ~~~json
 {"event":"action","session":"<ready session>"}
 {"event":"result","session":"<ready session>","checkpoint":"copied-confirmation-visible","observations":[{"step":"open-preview","checkpoint":"selection-preview-visible","actionMs":0,"resultMs":420},{"step":"copy-question","checkpoint":"copied-confirmation-visible","actionMs":1120,"resultMs":1500}]}
 ~~~
 
-Both entry points accept the same `observations` array for a stepped task. Timestamps are elapsed monotonic milliseconds measured by the driver from the first action. The runtime checks order, checkpoints, intermediate holds and the live time budget. Tasks without `steps` retain the single action/result message and omit `observations`. Driver observations describe runtime checks and must be reviewed against decoded media before binding.
+For explicit confirmation, both entry points accept the same `observations` array for a stepped task. Timestamps are elapsed monotonic milliseconds measured by the driver from the first action. The runtime checks order, checkpoints, intermediate holds and the live time budget. Tasks without `steps` retain the single action/result message and omit `observations`. Driver observations describe runtime checks and must be reviewed against decoded media before binding.
 
 The native recorder captures the setup and keeps recording for the configured readable hold after the result. An unexpected or missing result ends the attempt and preserves the available footage as partial evidence. The initial `attempt` progress record supplies the ID for `--retry-of`. Retry the same task after restoring its starting state. Use `--retake` when replacing otherwise reusable footage.
 

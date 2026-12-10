@@ -3,7 +3,7 @@ import { CaptureCopy } from './CaptureCopy';
 import { OpeningStory } from './OpeningStory';
 import { CardView } from './components/CardView';
 import { CreativeConfig, type CreativeCropPreview, TargetDevice, TARGET_DIMENSIONS, isCreativeAssetTarget, publishingPlatformForTarget, targetPlatform, CardConfig, CardOffset } from './types';
-import { cardsForTarget, createTextCard, creativeImportVariantChange, creativeTargetConflict, defaultCardLayout, localizedFields, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
+import { cardsForTarget, createTextCard, creativeImportVariantChange, creativeTargetConflict, defaultCardLayout, localizedFields, reconcilePreviewConfig, resolveCard, toggleCreativeTarget, updateVariant, validateImportFileCount } from './project';
 import { releaseState } from './releaseState';
 import { ExportView } from './ExportView';
 import { STYLE_PRESETS } from './stylePresets';
@@ -195,7 +195,7 @@ export const App: React.FC = () => {
   const edit = (change: CreativeConfig | ((current: CreativeConfig) => CreativeConfig)) => {
     if (!state.current) return;
     const next = typeof change === 'function' ? change(state.current) : change;
-    state.current = next; setConfig(next); version.current++; setDirty(true); setStatus({}); setNotice('');
+    state.current = next; setConfig(next); version.current++; draftDirty.current = true; setDirty(true); setStatus({}); setNotice('');
     storageCheckGeneration.current++; setStoragePreview(null); setStorageError(''); setCheckingStorage(false);
   };
   const previewDirectories = async (snapshot = state.current): Promise<StoragePreview> => {
@@ -215,16 +215,16 @@ export const App: React.FC = () => {
     if (storageChanged.current) return Promise.reject(new Error('Storage switching was requested. Reload the project after checking relocation status.'));
     if (saveJob.current) return saveJob.current;
     if (!state.current) return Promise.reject(new Error('Create a project first'));
-    const snapshot = state.current, startedAt = version.current;
+    const snapshot = state.current, startedAt = version.current, baseRevision = revision.current;
     setSaving(true); setError('');
     const job = previewDirectories(snapshot).then(report => {
       assertCurrentSave({storageChanged: storageChanged.current, version: version.current}, startedAt);
       const conflict = storageSaveConflict(report);
       if (conflict) throw new Error(conflict);
-      return request('/api/config', snapshot, revision.current);
+      return request('/api/config', snapshot, baseRevision);
     }).then(({ revision: next }) => {
       revision.current = next;
-      if (version.current === startedAt) setDirty(false);
+      if (version.current === startedAt) { draftDirty.current = false; setDirty(false); }
       setStatus({}); void refreshStatus(); setNotice(version.current === startedAt ? 'Project saved' : 'Earlier edits saved. Newer changes still need saving.'); return next;
     }).finally(() => { saveJob.current = null; setSaving(false); });
     saveJob.current = job; return job;
@@ -491,12 +491,29 @@ export const App: React.FC = () => {
       </form>
     ) : (
       <>
-        {workspaceMode === 'preview' && <PreviewWorkspace dirty={dirty || saving || busy} onConfigChanged={async () => {
-          const { body, revision: next } = await request('/api/config');
-          revision.current = next;
-          state.current = body;
-          setConfig(body);
-          void refreshStatus();
+        {workspaceMode === 'preview' && <PreviewWorkspace dirty={dirty || saving || busy} onConfigChanged={async apply => {
+          const before = state.current;
+          if (!before || draftDirty.current || saveJob.current) {
+            throw new Error('Save the project before modifying the preview recipe.');
+          }
+          const result = await apply();
+          if (result.status === 'conflict') return result;
+          try {
+            const { body, revision: next } = await request('/api/config');
+            if (!next || next !== '"' + result.revision + '"') {
+              throw new Error('Project changed outside this tab. Download your draft or reload before saving.');
+            }
+            const current = reconcilePreviewConfig(before, state.current!, body);
+            revision.current = next;
+            version.current++;
+            state.current = current;
+            setConfig(current);
+            void refreshStatus();
+          } catch (reason) {
+            setError((reason as Error).message);
+            throw reason;
+          }
+          return result;
         }} />}
         {/* Workspace: Lifecycle & Governance */}
         <div className="space-y-6 p-6 max-w-6xl mx-auto" style={{ display: workspaceMode === 'lifecycle' ? 'block' : 'none' }}>

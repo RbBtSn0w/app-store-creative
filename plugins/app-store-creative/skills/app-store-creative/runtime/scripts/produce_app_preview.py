@@ -51,17 +51,15 @@ def story_segment(index, segment, width, height, fps):
     if "camera" in segment:
         camera = Camera(segment["camera"], size, (width, height), mapping, duration * 1000, timeline=timeline)
         size_factor = WORK_SCALE
-        layers = segment.get("source_layers", [])
-        if not isinstance(layers, list) or len(layers) > 128:
-            raise ValueError("Invalid shot source layers")
-        # Burn privacy masks into decoded pixels before any scaling or retiming.
-        for layer in layers:
-            a, b = float(layer["start"]), float(layer["end"])
-            if not 0 <= a < b <= 86400:
-                raise ValueError("Invalid source layer interval")
-            filters.append(box_filter(layer, *size, f"gte(t,{a})*lt(t,{b})"))
-    elif "source_layers" in segment:
-        raise ValueError("Source layers require a shot camera")
+    layers = segment.get("source_layers", [])
+    if not isinstance(layers, list) or len(layers) > 128:
+        raise ValueError("Invalid shot source layers")
+    # Burn privacy masks into decoded pixels before any scaling or retiming.
+    for layer in layers:
+        a, b = float(layer["start"]), float(layer["end"])
+        if not 0 <= a < b <= 86400:
+            raise ValueError("Invalid source layer interval")
+        filters.append(box_filter(layer, *size, f"gte(t,{a})*lt(t,{b})"))
     x, y = mapping["offsetX"] * size_factor, mapping["offsetY"] * size_factor
     canvas = f"{width * size_factor}:{height * size_factor}"
     framing = f"crop={canvas}:{-x}:{-y}" if mapping["fit"] == "cover" else f"pad={canvas}:{x}:{y}"

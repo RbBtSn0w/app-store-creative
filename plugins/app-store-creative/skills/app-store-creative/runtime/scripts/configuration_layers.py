@@ -20,6 +20,9 @@ from storage_paths import (
 from storage_git_policy import repository_for, git_environment, nearest_git_marker_root
 
 
+MAX_CONFIG_BYTES = 30 * 1024 * 1024
+
+
 def discover_config_path(root, explicit=None) -> Path:
     """Resolve explicit config, else `.creative/config.json`, else `creative.config.json`; reject dual-config ambiguity."""
     root = Path(root).resolve()
@@ -100,12 +103,12 @@ def _read_regular(path, optional=False):
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
             raise ValueError('Configuration identity changed while reading')
-        raw = stream.read(30 * 1024 * 1024 + 1)
+        raw = stream.read(MAX_CONFIG_BYTES + 1)
         after = os.fstat(stream.fileno())
     fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
     if any(getattr(opened, field) != getattr(after, field) for field in fields):
         raise ValueError('Configuration changed while reading')
-    if len(raw) > 30 * 1024 * 1024:
+    if len(raw) > MAX_CONFIG_BYTES:
         raise ValueError('Configuration exceeds 30 MB')
     return raw
 

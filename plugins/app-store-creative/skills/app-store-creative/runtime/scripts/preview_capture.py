@@ -55,6 +55,7 @@ def _steps(value, outcome, deadline, application):
             capture_frame_cues.validate_regions(step["frameCues"], application["width"], application["height"])
     if not steps or steps[-1]["checkpoint"] != outcome or steps[-1]["holdMs"] != 0:
         raise ValueError("The final capture step must name the outcome and defer its hold to the story")
+    steps = [{**step, "holdMs": max(500, step["holdMs"])} for step in steps[:-1]] + [steps[-1]]
     if sum(step["holdMs"] for step in steps) >= deadline:
         raise ValueError("Capture steps must fit inside the action deadline")
     return steps
@@ -203,6 +204,10 @@ def plan(root, story, entry, specification):
                     raise ValueError(f"{step['id']}: capture must preserve the story's minimum result hold")
             resolved["covers"] = identity["covers"] = covers
             resolved["declaredIntents"] = {name: intents[name] for name in covers}
+            identity["declaredIntents"] = {
+                name: {key: intents[name][key] for key in ("startState", "action", "result")}
+                for name in covers
+            }
         if "finishOnFrameCue" in task and type(task["finishOnFrameCue"]) is not bool:
             raise ValueError("finishOnFrameCue must be a boolean")
         if task.get("finishOnFrameCue"):
@@ -353,6 +358,15 @@ def record_shot(core, plan, task, window, ready, owner, retry_of=None, retake=Fa
         timing = recording_session.record(command,
                                           output.with_name("capture.stop"), task, driver,
                                           notify=notify, cancelled=cancelled)
+        minimum = task.get("editPlan", {}).get("durationMs", 0)
+        if minimum or task.get("finishOnFrameCue"):
+            probe = json.loads(receipt.read_bytes())["output"]["probe"]
+            stream = next(row for row in probe["streams"] if row["codec_type"] == "video")
+            if float(stream["duration"]) * 1000 + .001 < minimum:
+                raise ValueError("The normalized recording is shorter than the planned edit duration")
+            if task.get("finishOnFrameCue"):
+                from preview_capture_edit import verify_final_hold
+                verify_final_hold(output, task, stream, timing, app["fps"])
         timing["trial"] = trial
         _check_inputs(core.paths.project, task)
         return timing

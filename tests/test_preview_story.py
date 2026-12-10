@@ -72,6 +72,38 @@ class PreviewStoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "output frame"):
             _apply_edit(variant, plan, {"kind": "poster", "outputFrame": 720})
 
+    def test_poster_source_mark_does_not_round_into_the_next_shot(self):
+        story = example_story()
+        original = story["shots"][0]
+        story["shots"] = [{**original, "id": identity} for identity in ("first", "second")]
+        variant = story["variants"][ENTRY["key"]]
+        binding = variant["shots"][0]
+        variant["shots"] = [
+            {**binding, "id": identity, "actionMs": start + 500,
+             "trim": {"startMs": start, "endMs": end},
+             "result": {**binding["result"], "startMs": start + 2000, "endMs": end}}
+            for identity, start, end in [("first", 0, 7000), ("second", 7000, 15000)]
+        ]
+        variant["poster"] = {"shot": "first", "sourceMs": 6999}
+        plan = preview_story.compile_variant(story, {**ENTRY, "config": {"duration": 15, "fps": 30}})
+        self.assertEqual(plan["posterFrame"], 209)
+        self.assertEqual(preview_story.frame_anchor(plan, plan["posterFrame"])["shot"], "first")
+
+    def test_pre_action_result_cannot_satisfy_a_reviewed_action(self):
+        from preview_capture_edit import _visible_intervals
+
+        before, after = (True, False), (False, True)
+        states = [before, *([after] * 6), before, before, *([after] * 7)]
+        self.assertEqual(_visible_intervals([states], [500], 10, after_ms=[800]), [(9, 16)])
+
+    def test_unbound_visual_change_is_not_verified_action_evidence(self):
+        from preview_director import action_windows
+
+        step = {"id": "copy", "frameCues": [{"region": [50, 50, 20, 10]}]}
+        change = {"fromSourceMs": 1000, "throughSourceMs": 1300, "region": [40, 45, 20, 10]}
+        with self.assertRaisesRegex(ValueError, "Mark the action|mark the action"):
+            action_windows([step], [(2000, 3000)], [500], [change], {"width": 320, "height": 180})
+
     def test_held_source_pts_uses_the_last_decoded_moving_frame_at_variable_rate(self):
         from preview_take import source_frame_position
 
@@ -232,6 +264,9 @@ class PreviewStoryTests(unittest.TestCase):
         activity = [{"fromSourceMs": 1300, "throughSourceMs": 1500, "region": [740, 1270, 720, 195]},
                     {"fromSourceMs": 6500, "throughSourceMs": 6700, "region": region},
                     {"fromSourceMs": 11100, "throughSourceMs": 11300, "region": [1680, 670, 800, 590]}]
+        for step, change in zip(steps[:2], activity):
+            step["actionEvidence"] = {"method": "frame-review", "sourceStartMs": change["fromSourceMs"],
+                                      "sourceEndMs": change["throughSourceMs"], "region": change["region"]}
         steps[-1]["actionEvidence"] = {"method": "aligned-input", "sourceStartMs": 13320, "sourceEndMs": 13350}
         spec = {"brief": "Preserve the range, preview and copy result.", "durationMs": 15000}
         edit, direction = direct(spec, steps, results, holds, activity, take, entry)
@@ -243,13 +278,14 @@ class PreviewStoryTests(unittest.TestCase):
         self.assertLess(direction["beats"][1]["moves"][0]["endMs"], 11600 - 600)
         repeated, shifted = direct(spec, steps, results, holds, [activity[0], {**activity[1],
                                    "fromSourceMs": 8100, "throughSourceMs": 8300}, activity[2]], take, entry)
-        self.assertNotEqual(edit["camera"], repeated["camera"])
-        self.assertGreater(shifted["beats"][1]["moves"][0]["startMs"], direction["beats"][1]["moves"][0]["startMs"])
+        self.assertEqual(edit["camera"], repeated["camera"])
+        self.assertEqual(shifted["beats"][1]["observedChange"]["fromSourceMs"], 8100)
+        self.assertEqual(shifted["beats"][1]["actionEvidence"], steps[1]["actionEvidence"])
         wide = {"fromSourceMs": 6000, "throughSourceMs": 6200, "region": [0, 0, *size]}
         _, paced = direct(spec, steps, results, holds, [activity[0], wide, *activity[1:]], take, entry)
         self.assertEqual(paced["beats"][1]["sceneChange"], wide)
         self.assertEqual(paced["beats"][1]["observedChange"], activity[1])
-        self.assertLess(paced["beats"][1]["moves"][0]["endMs"], direction["beats"][1]["moves"][0]["endMs"])
+        self.assertEqual(paced["beats"][1]["actionEvidence"], steps[1]["actionEvidence"])
         task = {"intent": story["shots"][0], "holdMs": 1500, "steps": steps, "editPlan": edit}
         matches = [[[(False, False)] * 486] for _ in steps]
         recipe = _assemble({"story": story["id"], "variant": entry["key"]}, task, take, "verified",
@@ -259,9 +295,10 @@ class PreviewStoryTests(unittest.TestCase):
         self.assertTrue(all("resultStillFrames" not in s for s in compiled["shots"]))
         self.assertEqual([s["holdMs"] for s in compiled["shots"]], holds)
         self.assertEqual(direction["beats"][2]["highlights"][0]["startMs"], 14100)
-        early = {**activity[0], "fromSourceMs": 100, "throughSourceMs": 300}
+        early = {**steps[0], "actionEvidence": {**steps[0]["actionEvidence"],
+                                                  "sourceStartMs": 100, "sourceEndMs": 300}}
         with self.assertRaisesRegex(ValueError, "remove an observed opening action"):
-            direct(spec, steps, results, holds, [early, *activity[1:]], take, entry)
+            direct(spec, [early, *steps[1:]], results, holds, activity, take, entry)
         with self.assertRaisesRegex(ValueError, "copied: no verified action"):
             direct(spec, [*steps[:-1], {key: value for key, value in steps[-1].items() if key != "actionEvidence"}],
                    results, holds, activity, take, entry)

@@ -530,6 +530,8 @@ def main(argv=None):
                 print(res if isinstance(res, str) else json.dumps(res, sort_keys=True, ensure_ascii=False, indent=2))
         if args.command == 'nomination' and isinstance(res, dict) and res.get('status') in ('conflict', 'outcome_unknown', 'unverified', 'rejected') and args.action != 'status':
             return 3
+        if args.command == 'preview' and args.action == 'apply' and res.get('status') == 'conflict':
+            return 3
         if args.command in ('cpp', 'events') and res.get('status') == 'blocked':
             return 3
         # Ensure CI gates fail if validation reported FAIL

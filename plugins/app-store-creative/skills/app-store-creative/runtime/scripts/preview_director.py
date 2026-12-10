@@ -106,16 +106,12 @@ def _approaches(steps, results, holds, activity, size):
 
 
 def action_windows(steps, results, holds, activity, take):
-    """Use a marked dispatch or a preceding local visual transition as action evidence."""
+    """Use confirmed actions and keep local visual changes as framing observations."""
     size = take["width"], take["height"]
     observations = _approaches(steps, results, holds, activity, size)
     actions = []
-    for step, (result, _), (local, _, lead) in zip(steps, results, observations):
+    for step, (result, _) in zip(steps, results):
         evidence = step.get("actionEvidence")
-        if evidence is None and local is not None:
-            onset = lead or local
-            evidence = {"method": "decoded-transition", "sourceStartMs": onset["fromSourceMs"],
-                        "sourceEndMs": local["throughSourceMs"], "region": local["region"]}
         if evidence is None:
             raise ValueError(f"{step['id']}: no verified action before the result. Mark the action in the source "
                              "or record that step again with its setup and visible result.")

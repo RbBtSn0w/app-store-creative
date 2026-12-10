@@ -82,7 +82,7 @@ async function query(payload?: unknown, revision?: string) {
   return result;
 }
 
-export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; onConfigChanged: () => Promise<void> }) {
+export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; onConfigChanged: (apply: () => ReturnType<typeof query>) => ReturnType<typeof query> }) {
   const [review, setReview] = useState<Review>();
   const [variantKey, setVariantKey] = useState('');
   const [draftId, setDraftId] = useState('');
@@ -142,7 +142,10 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
     if (!review || locked) return;
     setMessage(''); setError(''); setWorking(description);
     try {
-      const result = await query(payload, review.revision);
+      const send = () => query(payload, review.revision);
+      const changesConfig = payload.action === 'apply' ||
+        (payload.action === 'decision' && ['accepted', 'restored'].includes(String(payload.decision)));
+      const result = await (changesConfig ? onConfigChanged(send) : send());
       const rendered = payload.action === 'draft' || payload.action === 'capture-draft';
       if (rendered) {
         setVariantKey(result.key); setDraftId(result.id); setTime(0);
@@ -152,13 +155,11 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
       if (payload.action === 'apply') {
         setApplication(undefined);
         if (result.status === 'conflict') throw new Error(result.reason || 'The project recipe changed');
-        await onConfigChanged();
       }
       if (payload.action === 'decision' && payload.decision === 'accepted' && result.draft) {
         setDraftId(result.draft);
       }
       if (payload.action === 'decision' && payload.decision === 'restored') {
-        await onConfigChanged();
         setDraftId('');
         setTime(0);
       }

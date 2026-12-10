@@ -250,6 +250,7 @@ def _source_regions(binding, take, result_range, timeline, canvas, projected, ca
         critical.append((interval(region, take["durationMs"]), rect(region["region"], w, h), "protected UI"))
     overlays = []
     masks = []
+    source_layers = []
     for key in ("redactions", "highlights"):
         for layer in items(binding.get(key, []), key):
             record(layer, ("startMs", "endMs", "region"), ("style",) if key == "highlights" else (), key)
@@ -267,8 +268,9 @@ def _source_regions(binding, take, result_range, timeline, canvas, projected, ca
                 if any(overlap(span, times) and intersects(bounds, protected)
                        for times, protected, _ in critical):
                     raise ValueError("Privacy redaction covers the result or protected UI; capture with safe fixture data")
+            if camera or kind == "mask":
+                source_layers.append({"kind": kind, "region": bounds, "startMs": span[0], "endMs": span[1], **appearance})
             if camera:
-                overlays.append({"kind": kind, "region": bounds, "startMs": span[0], "endMs": span[1], **appearance})
                 continue
             x, y, width, height = projected(bounds)
             x1, y1 = max(0, x), max(0, y)
@@ -290,7 +292,7 @@ def _source_regions(binding, take, result_range, timeline, canvas, projected, ca
         if start < end and not any(span[0] <= start and end <= span[1] and contains(mask, bounds)
                                    for span, mask in masks):
             raise ValueError("Unmasked sensitive content in the cut; cover the full interval or recapture")
-    return critical, overlays
+    return critical, overlays, source_layers
 
 
 def _protected_views(regions, source_start, step, speed, frames, canvas, projected, camera, still_frames=0):
@@ -342,14 +344,15 @@ def _compose_shot(binding, row, frames, output_frame, run, fps):
     def projected(bounds, frame=0):
         return camera.project(bounds, views[frame]) if camera else project_rect(bounds, mapping, *source_size)
 
-    critical, layers = _source_regions(binding, take, result_range, (start, end, float(output_start), speed),
+    critical, overlays, source_layers = _source_regions(binding, take, result_range, (start, end, float(output_start), speed),
                                        run["canvas"], projected, camera,
                                        (end - step * speed, float(output_end)) if still_frames else None)
     protected = list(_protected_views(critical, start, step, speed, frames, run["canvas"], projected, camera, still_frames))
-    overlays = [] if camera else layers
-    camera_recipe = {"camera": binding["camera"], "sourceOverlays": layers} if camera else {}
+    source_recipe = {"camera": binding["camera"]} if camera else {}
+    if source_layers:
+        source_recipe["sourceOverlays"] = source_layers
     if camera_timeline is not None:
-        camera_recipe["cameraTimeline"] = camera_timeline
+        source_recipe["cameraTimeline"] = camera_timeline
     caption_ids = set()
     for caption in items(binding.get("captions", []), "captions"):
         record(caption, ("id", "text", "startMs", "endMs", "position"), ("style", "align"), "caption")
@@ -389,7 +392,7 @@ def _compose_shot(binding, row, frames, output_frame, run, fps):
             events.append({"type": event["type"], "sourceMs": source_time, "uncertaintyMs": uncertainty,
                            "outputMs": float(output_start + (source_time - start) / speed), **mapped})
     result_frame = min(frames - 1, math.ceil((result_range[0] - start) / (speed * step)))
-    return {"id": binding["id"], "take": binding["take"], "geometry": mapping, **camera_recipe,
+    return {"id": binding["id"], "take": binding["take"], "geometry": mapping, **source_recipe,
             **({"resultStillFrames": still_frames} if still_frames else {}),
             **({"actionEvidence": binding["actionEvidence"]} if "actionEvidence" in binding else {}),
             "sourceStartMs": float(start), "sourceEndMs": float(end), "holdMs": hold, "speed": float(speed),
@@ -505,7 +508,8 @@ def compile_variant(story, entry):
         if not selected or not selected["sourceStartMs"] <= timestamp < selected["sourceEndMs"]:
             raise ValueError(f"{key}: poster mark is outside the selected shot")
         seconds = (selected["outputStartMs"] + (timestamp - selected["sourceStartMs"]) / selected["speed"]) / 1000
-        poster_frame = min(total_frames - 1, math.ceil(seconds * fps - 1e-8))
+        last_source_frame = round(selected["outputEndMs"] * fps / 1000) - selected.get("resultStillFrames", 0) - 1
+        poster_frame = min(last_source_frame, math.ceil(seconds * fps - 1e-8))
     return {"story": story["id"], "variant": key, "benefit": story["benefit"], "locale": entry["locale"],
             "target": entry["target"], "width": width, "height": height, "fps": fps, "duration": duration,
             "posterFrame": poster_frame, "posterSeconds": poster_frame / fps, "takes": used, "shots": shots}

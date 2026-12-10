@@ -1,4 +1,5 @@
 """Encode the delayed result and exercise scoped draft and poster recovery."""
+import base64
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -123,6 +124,63 @@ class PreviewStoryMediaTests(unittest.TestCase):
             self.assertGreater(final[0], 200)
             self.assertLess(final[2], 35)
 
+    def test_frame_confirmed_capture_requires_a_continuous_final_result(self):
+        from preview_capture_edit import verify_final_hold
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            task = {"holdMs": 500, "steps": [{"id": "copy", "frameCues": [{
+                "region": [16, 16, 32, 32],
+                "before": base64.b64encode(bytes(512)).decode(),
+                "after": base64.b64encode(bytes([255]) * 512).decode(),
+            }]}]}
+            evidence = {"nativeStartedUptimeMs": 1000, "frameChecks": [{"displayUptimeMs": 1400}]}
+            for end in (0.6, 1.2):
+                output = root / f"take-{end}.mp4"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                "color=black:size=64x64:rate=30:duration=2", "-vf",
+                                f"drawbox=16:16:32:32:white:fill:enable='gte(t,0.4)*lt(t,{end})'",
+                                "-c:v", "libx264", str(output)], check=True, capture_output=True, timeout=30)
+                stream = {"nb_frames": "60"}
+                with self.subTest(end=end):
+                    if end == 0.6:
+                        with self.assertRaisesRegex(ValueError, "did not remain visible"):
+                            verify_final_hold(output, task, stream, evidence, 30)
+                    else:
+                        verify_final_hold(output, task, stream, evidence, 30)
+
+    def test_static_story_masks_decoded_frames_before_frame_rate_conversion(self):
+        from preview_story import compile_variant
+        from preview_story_media import render
+        from test_preview_story import ENTRY
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "take.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "color=white:size=320x180:rate=24:duration=16", "-vf",
+                            "drawbox=x=16:y=16:w=32:h=32:color=magenta:t=fill:enable='gte(t,0.04)'",
+                            "-c:v", "libx264", str(source)], check=True, capture_output=True, timeout=30)
+            entry = {**ENTRY, "width": 320, "height": 180, "logical_path": "app_preview.mp4",
+                     "config": {"duration": 15, "fps": 30}}
+            story = example_story()
+            story["takes"]["original"] = preview_take.describe(root, source.name, entry["locale"],
+                                                               entry["target"], "fixture")["take"]
+            sensitive = {"startMs": 40, "endMs": 16000, "region": [16, 16, 32, 32]}
+            story["takes"]["original"]["sensitive"] = [sensitive]
+            binding = story["variants"][entry["key"]]["shots"][0]
+            binding.update(actionMs=1500, result={"startMs": 3000, "endMs": 5500,
+                                                 "region": [200, 120, 50, 30], "method": "frame-review"},
+                           trim={"startMs": 0, "endMs": 15000}, redactions=[sensitive])
+            story["variants"][entry["key"]]["poster"]["sourceMs"] = 3200
+            output = root / "preview.mp4"
+            render(root, entry, compile_variant(story, entry), output)
+            pixels = subprocess.check_output(
+                ["ffmpeg", "-v", "error", "-i", str(output), "-vf", "crop=2:2:30:30",
+                 "-frames:v", "3", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], timeout=15)
+            self.assertGreater(min(pixels[:12]), 230)
+            self.assertLess(max(pixels[12:36]), 25)
+
     def test_camera_tracks_real_pixels_and_applies_masks_before_zoom(self):
         from preview_camera import Camera
         from preview_story import geometry
@@ -180,14 +238,15 @@ class PreviewStoryMediaTests(unittest.TestCase):
             root = Path(directory).resolve()
             project = root / "project"
             project.mkdir()
-            take = project / "take.mp4"
+            take = project / ".creative/inputs/video/take.mp4"
+            take.parent.mkdir(parents=True)
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                             "testsrc2=duration=18:size=320x180:rate=30", "-an",
                             "-c:v", "libx264", "-preset", "ultrafast", str(take)], timeout=60, check=True)
             still = project / "still.png"
             create_mock_png(still, 2880, 1800)
             story = example_story()
-            story["takes"]["original"] = preview_take.describe(project, "take.mp4", "zh-Hans", "mac_16_10",
+            story["takes"]["original"] = preview_take.describe(project, take.relative_to(project).as_posix(), "zh-Hans", "mac_16_10",
                                                                 "fixture")["take"]
             variant = story["variants"]["zh-Hans/mac_16_10"]
             variant["shots"][0].update(actionMs=2600, result={"startMs": 4000, "endMs": 8000,
@@ -199,6 +258,7 @@ class PreviewStoryMediaTests(unittest.TestCase):
                                                    "startMs": 3000, "endMs": 5500, "position": "top",
                                                    "style": "compact", "align": "left"}]
             variant["poster"]["sourceMs"] = 5400
+            variant.update(duration=16, fps=24)
             cfg = {"project": {"id": "story-archive-fixture", "defaultLocale": "zh-Hans", "locales": ["zh-Hans"]},
                    "targets": ["mac_16_10"], "theme": {}, "cards": [{"id": "hero", "screenshot": "still.png"}],
                    "artifactPolicy": {"schema_version": 1, "mediaBudgetBytes": 67108864},

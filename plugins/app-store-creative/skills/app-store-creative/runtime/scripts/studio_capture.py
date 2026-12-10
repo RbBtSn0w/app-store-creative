@@ -12,7 +12,7 @@ from preview_render_cache import fingerprint
 from recording_session import CaptureCancelled, validate_observations
 
 
-ACTIVE = {"starting", "ready", "driving", "confirming", "holding", "finalizing", "cancelling"}
+ACTIVE = {"starting", "ready", "arming", "driving", "confirming", "holding", "finalizing", "cancelling"}
 
 
 class CaptureConflict(ValueError):
@@ -78,7 +78,7 @@ class StudioCapture:
                             "finishOnFrameCue": task.get("finishOnFrameCue", False)}
             self._set_phase("starting")
             self.worker = threading.Thread(target=self._record, args=(core, plan, task, window,
-                                                                      ready, retry_of, retake, source))
+                                                                      ready, retry_of, retake, source), daemon=False)
             try:
                 self.worker.start()
             except RuntimeError:
@@ -99,6 +99,9 @@ class StudioCapture:
             elif event == "ready":
                 self.token = fields["session"]
                 self._set_phase("ready")
+            elif event == "action":
+                self.action_sent = time.monotonic()
+                self._set_phase("driving")
             elif event == "frame-check":
                 self.current["frameChecks"] = [*self.current["frameChecks"], fields]
             elif event == "step-action":
@@ -162,8 +165,7 @@ class StudioCapture:
             except BrokenPipeError:
                 raise CaptureConflict("The recorder has ended; reload the capture status") from None
             if event == "action":
-                self.action_sent = time.monotonic()
-                self._set_phase("driving")
+                self._set_phase("arming")
             elif event == "result":
                 self._set_phase("confirming")
             return self._snapshot()
@@ -212,4 +214,4 @@ class StudioCapture:
                 self.cancelled.set()
             worker = self.worker
         if worker is not None:
-            worker.join(timeout=30)
+            worker.join()

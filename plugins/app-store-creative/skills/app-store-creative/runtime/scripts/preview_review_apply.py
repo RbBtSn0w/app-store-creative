@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import json
 
+import configuration_layers
 from configuration_layers import load
 from record_primitives import canonical, digest, identifier, safe_id
 from safe_staging import staged_file
@@ -50,14 +51,27 @@ def _replacement(config, change):
     return project
 
 
+def _config_bytes(project):
+    encoded = (json.dumps(project, indent=2, ensure_ascii=False) + "\n").encode()
+    if len(encoded) <= configuration_layers.MAX_CONFIG_BYTES:
+        return encoded
+    compact = json.dumps(project, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(compact) > configuration_layers.MAX_CONFIG_BYTES:
+        raise ValueError("The preview recipe would exceed the project configuration limit of 30 MB")
+    return compact
+
+
 def _validate_sources(core, project, change):
     if change["afterVariant"] is None:
         return
     from preview_review import _plan
-    from preview_take import source_hashes
+    from preview_take import project_file, source_hashes
 
     _, compiled = _plan({**core.config, "previewStory": project["previewStory"]}, change["variant"])
     source_hashes(core.paths.project, compiled)
+    reviewed_audio = change.get("reviewedAudio")
+    if reviewed_audio and digest(project_file(core.paths.project, reviewed_audio["path"])) != reviewed_audio["sha256"]:
+        raise ValueError("Reviewed audio bytes changed. Render and review the revision again.")
 
 
 def _complete(core, intent, status, reason=None):
@@ -81,21 +95,22 @@ def _complete(core, intent, status, reason=None):
 def _resume(core, intent):
     layers = core._configuration_layers
     status = "restored" if intent.get("restoreOf") or intent.get("legacyDecision") == "restored" else "applied"
-    if layers.local_sha256 != intent["localSha256"]:
-        return _complete(core, intent, "conflict", "Host-local configuration changed during the pending operation")
     if _digest(layers.project_config) == intent["afterConfigSha256"]:
         return _complete(core, intent, status)
+    if layers.local_sha256 != intent["localSha256"]:
+        return _complete(core, intent, "conflict", "Host-local configuration changed during the pending operation")
     if layers.revision != intent["beforeRevision"]:
         return _complete(core, intent, "conflict", "Project configuration changed during the pending operation")
     try:
         project = _replacement(layers.project_config, intent)
         _validate_sources(core, project, intent)
+        encoded = _config_bytes(project)
     except (ValueError, OSError) as error:
         return _complete(core, intent, "conflict", str(error))
     if _digest(project) != intent["afterConfigSha256"]:
         raise ValueError("Application intent no longer reproduces the confirmed project recipe")
     with staged_file(core.config_path.parent) as staged:
-        staged.stream.write((json.dumps(project, indent=2, ensure_ascii=False) + "\n").encode())
+        staged.stream.write(encoded)
         core._live_configuration()
         staged.replace(core.config_path)
     return _complete(core, intent, status)
@@ -129,6 +144,7 @@ def commit_locked(core, change):
     layers = core._configuration_layers
     project = _replacement(layers.project_config, change)
     _validate_sources(core, project, change)
+    _config_bytes(project)
     intent = core._record(APPLICATIONS, {**change, "beforeRevision": layers.revision,
                                         "localSha256": layers.local_sha256,
                                         "afterConfigSha256": _digest(project)}, "intent")
@@ -173,8 +189,11 @@ def _new_delta(core, revision, decision):
     if _edit_timeline(compiled) != _edit_timeline(draft["plan"]) or _audio(entry) != _audio(recipe["entry"]):
         raise ValueError("The current project's timing, geometry or audio changes the reviewed output. Render a new draft.")
     audio = _audio(entry)
-    if audio and digest(project_file(core.paths.project, audio)) != core._run(draft["runId"])["source_hashes"].get(audio):
-        raise ValueError("Reviewed audio bytes changed. Render and review the revision again.")
+    if audio:
+        reviewed_hash = core._run(draft["runId"])["source_hashes"].get(audio)
+        if digest(project_file(core.paths.project, audio)) != reviewed_hash:
+            raise ValueError("Reviewed audio bytes changed. Render and review the revision again.")
+        change["reviewedAudio"] = {"path": audio, "sha256": reviewed_hash}
     return change
 
 

@@ -53,7 +53,7 @@ def _match_frames(path, cue, count, tools):
     return matches
 
 
-def _visible_intervals(matches, holds, source_fps, steps=None):
+def _visible_intervals(matches, holds, source_fps, steps=None, *, after_ms=None):
     intervals = []
     cursor = 0
     tick = Fraction(1000, source_fps)
@@ -64,7 +64,9 @@ def _visible_intervals(matches, holds, source_fps, steps=None):
             indexes = [index for index, _ in frames]
             if state[0]:
                 saw_before = True
-            if saw_before and state[1] and math.floor((indexes[-1] + 1) * tick) - math.ceil(indexes[0] * tick) >= hold:
+            start = math.ceil(indexes[0] * tick)
+            if (saw_before and state[1] and (after_ms is None or start >= after_ms[index])
+                    and math.floor((indexes[-1] + 1) * tick) - start >= hold):
                 found = indexes[0], indexes[-1] + 1
                 break
         if found is None:
@@ -73,6 +75,28 @@ def _visible_intervals(matches, holds, source_fps, steps=None):
         intervals.append(found)
         cursor = found[0] + 1
     return intervals
+
+
+def verify_final_hold(path, task, stream, evidence, fps):
+    cues = task["steps"][-1]["frameCues"]
+    count = int(stream["nb_frames"])
+    tick = Fraction(1000, fps)
+    # The native start notification and the normalized frame grid can differ
+    # by a few frame intervals. Keep the check near the actual final cue.
+    onset = evidence["frameChecks"][-1]["displayUptimeMs"] - evidence["nativeStartedUptimeMs"]
+    tolerance = max(100, math.ceil(3 * tick))
+    tools = MediaTools(("ffmpeg",))
+    matches = [_match_frames(path, cue, count, tools) for cue in cues]
+    states = [tuple(all(state[k] for state in frame) for k in (0, 1)) for frame in zip(*matches)]
+    try:
+        (first, _), = _visible_intervals(
+            [states], [task["holdMs"]], fps, task["steps"][-1:], after_ms=[max(0, onset - tolerance)],
+        )
+    except ValueError:
+        raise ValueError("The final result did not remain visible for its configured hold in the recording") from None
+    if first * tick > onset + tolerance:
+        raise ValueError("The final result did not remain visible for its configured hold in the recording")
+    tools.verify()
 
 
 def _planned_trims(edit_plan, results, holds, duration, actions=None):
@@ -200,19 +224,26 @@ def _result_times(intervals, tick, duration):
     return [(math.ceil(first * tick), min(duration, math.floor(last * tick))) for first, last in intervals]
 
 
-def _action_steps(steps, results, take, session, fps, marks):
-    """Calibrate host dispatches against decoded results, or use verified source marks."""
+def _reviewed_action_marks(steps, source_sha256, marks):
     reviewed = {}
     if marks is not None:
         preview_story.record(marks, ("schemaVersion", "sourceSha256", "steps"), label="action marks")
         if type(marks["schemaVersion"]) is not int or marks["schemaVersion"] != 1:
             raise ValueError("Unsupported action marks schema version")
-        if marks["sourceSha256"] != take["sha256"]:
+        if marks["sourceSha256"] != source_sha256:
             raise ValueError("Action marks must match the verified recording hash")
         reviewed = marks["steps"]
         if not isinstance(reviewed, dict) or reviewed.keys() - {step["id"] for step in steps}:
             raise ValueError("Action marks must name steps in the recording task")
+    for mark in reviewed.values():
+        preview_story.record(mark, ("sourceStartMs", "sourceEndMs"), ("region",), "action mark")
+        preview_story.integer(mark["sourceEndMs"], "action mark end")
+    return reviewed
 
+
+def _action_steps(steps, results, take, session, fps, marks):
+    """Calibrate host dispatches against decoded results, or use verified source marks."""
+    reviewed = _reviewed_action_marks(steps, take["sha256"], marks)
     timestamps = {item["step"]: item["dispatchedUptimeMs"] for item in session.get("stepActions", [])}
     checks = {item["step"]: item["displayUptimeMs"] for item in session.get("frameChecks", [])}
     offsets = [checks[step["id"]] - start for step, (start, _) in zip(steps, results) if step["id"] in checks]
@@ -230,8 +261,7 @@ def _action_steps(steps, results, take, session, fps, marks):
     for step, (result, _) in zip(steps, results):
         name = step["id"]
         if name in reviewed:
-            review = preview_story.record(reviewed[name], ("sourceStartMs", "sourceEndMs"), ("region",), "action mark")
-            evidence = {"method": "frame-review", **review}
+            evidence = {"method": "frame-review", **reviewed[name]}
             preview_story.action_interval(evidence, take, result)
         else:
             evidence = None
@@ -406,7 +436,9 @@ def assemble(core, spec, shot, artifact, captions=None, duration=None, *, action
     step_matches = [[tuple(all(state[k] for state in frame) for k in (0, 1)) for frame in zip(*matches)]
                     for matches in region_matches]
     holds = [preview_capture.result_hold_ms(task, i) for i in range(len(steps))]
-    intervals = _visible_intervals(step_matches, holds, source_fps, steps)
+    reviewed = _reviewed_action_marks(steps, registered["sha256"], action_marks)
+    after_ms = [reviewed.get(step["id"], {}).get("sourceEndMs", 0) for step in steps]
+    intervals = _visible_intervals(step_matches, holds, source_fps, steps, after_ms=after_ms)
     take = {"source": evidence["source"], "sha256": registered["sha256"], **facts, "locale": entry["locale"],
             "target": entry["target"], "revision": evidence["capturedRevision"], "provenance": "native",
             "captureFingerprint": task["fingerprint"]}
@@ -420,8 +452,7 @@ def assemble(core, spec, shot, artifact, captions=None, duration=None, *, action
     results = _result_times(intervals, Fraction(1000, source_fps), take["durationMs"])
     steps, action_clock = _action_steps(steps, results, take, evidence["session"], source_fps, action_marks)
     auto_direct = edit_plan and edit_plan.get("strategy") == "evidence"
-    activities = (preview_director.changes(path, count, source_fps, size, tools)
-                  if auto_direct or any("actionEvidence" not in step for step in steps) else [])
+    activities = preview_director.changes(path, count, source_fps, size, tools) if auto_direct else []
     if auto_direct:
         edit_plan, direction = preview_director.direct(edit_plan, steps, results, holds, activities, take, entry)
         task = {**task, "editPlan": edit_plan}

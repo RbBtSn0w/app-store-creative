@@ -250,7 +250,7 @@ def _run_validation(
     preview = config.get("previewVideo", {}) or {}
     preview_entries = video_engine.resolve_preview_entries(config, targets=targets, locales=locales)
     preview_entries_by_path = {entry["logical_path"]: entry for entry in preview_entries}
-    story_outputs = set()
+    story_outputs = {}
     for entry in preview_entries:
         if "previewStory" in config:
             from preview_story import plan_for_entry
@@ -258,7 +258,7 @@ def _run_validation(
             try:
                 story = plan_for_entry(config, entry)
                 if story:
-                    story_outputs.add(entry["logical_path"])
+                    story_outputs[entry["logical_path"]] = story
                     sources.update(source_hashes(repo_root, story))
             except (OSError, ValueError) as error:
                 errors.append(str(error))
@@ -533,9 +533,10 @@ def _run_validation(
                     raise ValueError("App Preview requires 15-30 seconds and at most 30 fps")
                 if (width, height) != expected_size:
                     raise ValueError(f"App Preview dimensions must be {expected_size}")
-            if abs(fps - float(v_preview.get("fps", 30))) > .01:
+            timing = story_outputs.get(rel_str, v_preview)
+            if abs(fps - float(timing.get("fps", 30))) > .01:
                 raise ValueError("App Preview fps differs from configuration")
-            if (v_preview.get("enabled") or preview_entries) and abs(duration - float(v_preview.get("duration", 20))) > .05:
+            if (v_preview.get("enabled") or preview_entries) and abs(duration - float(timing.get("duration", 20))) > .05:
                 raise ValueError("App Preview duration differs from configuration")
             v_rec = {"sha256": sha, "type": "video", "size_bytes": size_bytes,
                      "duration": duration, "fps": fps, "width": width, "height": height,

@@ -167,3 +167,14 @@ export function creativeImportVariantChange(
       : {}),
   };
 }
+
+export function reconcilePreviewConfig(
+  before: CreativeConfig, draft: CreativeConfig, reloaded: CreativeConfig,
+): CreativeConfig {
+  if (draft === before) return reloaded;
+  const screenshotConfig = (value: CreativeConfig) => JSON.stringify({ ...value, previewStory: undefined });
+  if (screenshotConfig(before) !== screenshotConfig(reloaded)) {
+    throw new Error('Project changed outside this tab. Download your draft or reload before saving.');
+  }
+  return { ...draft, previewStory: reloaded.previewStory };
+}

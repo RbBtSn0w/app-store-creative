@@ -48,6 +48,7 @@ class StudioCaptureTests(unittest.TestCase):
         self.url = f"http://127.0.0.1:{self.server.server_port}/api/preview-capture"
         recorder = patch("preview_capture.record_shot", side_effect=self.fake_recorder)
         self.record = recorder.start()
+        self.capture = handler.capture
         self.addCleanup(recorder.stop)
 
     def fake_recorder(self, core, plan, task, window, ready, owner, retry_of, retake, *, driver, notify, cancelled):
@@ -99,12 +100,41 @@ class StudioCaptureTests(unittest.TestCase):
         self.call(result, status=409)
         self.call({"action": "action", "session": "stale"}, status=409)
         self.call({"action": "action", "session": session})
+        self.wait_for("driving")
         self.call(dict(result, observations=[]), status=400)
         self.call(result)
         capture = self.wait_for("succeeded")
         self.assertEqual(capture["result"]["capture_artifact_id"], "fixture-movie")
         self.assertEqual(self.timing["observations"], result["observations"])
         self.assertGreaterEqual(self.timing["stopAfterOutcomeMs"], self.timing["holdMs"] + self.timing["tailMs"])
+
+    def test_driver_waits_for_the_monitor_to_accept_action(self):
+        accepted = threading.Event()
+        proceed = threading.Event()
+        self.addCleanup(proceed.set)
+        notify = self.capture._notify
+
+        def slow_acknowledgement(event, **fields):
+            if event == "action":
+                accepted.set()
+                if not proceed.wait(timeout=2):
+                    raise RuntimeError("Test did not release acknowledgement")
+            notify(event, **fields)
+
+        with patch.object(self.capture, "_notify", side_effect=slow_acknowledgement):
+            session = self.call(self.start_payload())["id"]
+            self.wait_for("ready")
+            action = self.call({"action": "action", "session": session})
+            self.assertTrue(accepted.wait(timeout=1))
+            try:
+                self.assertEqual(action["phase"], "arming")
+                self.assertEqual(self.call()["capture"]["phase"], "arming")
+                self.assertFalse(self.capture.worker.daemon)
+            finally:
+                proceed.set()
+            self.wait_for("driving")
+            self.call({"action": "cancel", "session": session})
+            self.wait_for("cancelled")
 
     def test_cancel_and_retry_keep_attempt_identity_and_reset_readiness(self):
         payload = self.start_payload()

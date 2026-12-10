@@ -105,6 +105,7 @@ def _monitor(process, driver, flag, task, notify, cancelled):
     step_actions = []
     expected_frames = sum("frameCues" in step for step in task.get("steps", []))
     finish_on_frame = task.get("finishOnFrameCue", False)
+    minimum = task.get("editPlan", {}).get("durationMs", 0)
     pending = {"recorder": b"", "driver": b""}
     with selectors.DefaultSelector() as selector:
         selector.register(process.stderr, selectors.EVENT_READ, "recorder")
@@ -127,7 +128,8 @@ def _monitor(process, driver, flag, task, notify, cancelled):
                 if finish_on_frame:
                     selector.unregister(driver)
                 notify("holding", shot=task["shot"], holdMs=task["holdMs"])
-            if result is not None and now >= result + (task["holdMs"] + task["tailMs"]) / 1000:
+            if (result is not None and now >= result + (task["holdMs"] + task["tailMs"]) / 1000
+                    and now >= native_start + minimum / 1000):
                 notify("finalizing", shot=task["shot"])
                 _check_cancelled(cancelled)
                 _stop(flag)
@@ -140,7 +142,7 @@ def _monitor(process, driver, flag, task, notify, cancelled):
                 if observations is not None:
                     timing.update(observations=observations, observationClock="driver-elapsed-from-first-action")
                 if frame_checks:
-                    timing["frameChecks"] = frame_checks
+                    timing.update(frameChecks=frame_checks, nativeStartedUptimeMs=round(native_start * 1000))
                 if step_actions:
                     ready_ms, stop_ms = round(ready * 1000), round(now * 1000)
                     validate_step_actions(task, step_actions, ready_ms, stop_ms, frame_checks)

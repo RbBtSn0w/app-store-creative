@@ -18,6 +18,7 @@ type CaptureWindow = { window_id: number; title: string; width: number; height: 
 const phases = {
   starting: 'Starting window recorder…',
   ready: 'Ready to drive the app',
+  arming: 'Waiting for the recorder to accept the action…',
   driving: 'Drive the app and check the visible result',
   confirming: 'Checking the result report…',
   holding: 'Holding the confirmed result',

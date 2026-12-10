@@ -97,13 +97,14 @@ def render(root, entry, plan, destination, *, cache_root=None):
             segment["camera"] = shot["camera"]
             if "cameraTimeline" in shot:
                 segment["camera_timeline"] = shot["cameraTimeline"]
+        if "sourceOverlays" in shot:
             segment["source_layers"] = [
                 {"type": layer["kind"], "region": layer["region"], "start": layer["startMs"] / 1000,
                  "end": layer["endMs"] / 1000, "style": layer.get("style", "accent")}
                 for layer in shot["sourceOverlays"]
             ]
         segments.append(segment)
-        layers.extend(shot["overlays"])
+        layers.extend(layer for layer in shot["overlays"] if layer["kind"] != "mask")
     caption_layers = [layer for layer in layers if layer["kind"] == "caption"]
     images, caption_tool = caption_images(caption_layers,
                                          root / "preview-layers" / Path(entry["logical_path"]).parent,
@@ -140,6 +141,7 @@ def render(root, entry, plan, destination, *, cache_root=None):
 def replay(package, key, output):
     import json
     from delivery_lifecycle import verify_archive
+    from input_lifecycle import sanitize_archive_input_path
     from managed_poster import extract
     from preview_story import plan_for_entry
     from video_engine import resolve_preview_entries
@@ -160,7 +162,9 @@ def replay(package, key, output):
     def archived_path(name):
         if not name.startswith("recipe/inputs/") or name not in declared:
             raise ValueError("Replay source must be bound to an archived input")
-        path = preview_take.project_file(package, name)
+        original = name.removeprefix("recipe/inputs/")
+        archived = "recipe/inputs/" + sanitize_archive_input_path(original)
+        path = preview_take.project_file(package, archived)
         if digest(path) != declared[name]:
             raise ValueError("Archived preview input checksum differs from its receipt")
         return str(path)
