@@ -208,8 +208,8 @@ export function PreviewWorkspace({ dirty, onConfigChanged }: { dirty: boolean; o
     </div>}
     {review?.story && <div className="space-y-5" aria-busy={!!working}>
       {dirty && <p role="status" className="text-amber-200 text-sm">Save screenshot edits before updating the video story.</p>}
-      <PreviewCapturePanel dirty={locked} onCreateDraft={(spec, shot, artifact) => {
-        void action({ action: 'capture-draft', spec, shot, artifact, captions: null, duration: null },
+      <PreviewCapturePanel dirty={locked} onCreateDraft={(spec, shot, artifact, actionMarks) => {
+        void action({ action: 'capture-draft', spec, shot, artifact, captions: null, duration: null, actionMarks },
           'Composing the verified capture…');
       }} />
       <div className="flex flex-wrap items-end gap-4 p-4 rounded-xl border border-white/10 bg-white/5">

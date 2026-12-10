@@ -69,7 +69,7 @@ function TaskSteps({ steps, lastHold, editPlan, checks = [] }: {
 }
 
 export function PreviewCapturePanel({ dirty, onCreateDraft }: {
-  dirty: boolean; onCreateDraft: (spec: string, shot: string, artifact: string) => void;
+  dirty: boolean; onCreateDraft: (spec: string, shot: string, artifact: string, marks?: unknown) => void;
 }) {
   const [spec, setSpec] = useState('capture.json');
   const [plan, setPlan] = useState<Plan>();
@@ -84,6 +84,7 @@ export function PreviewCapturePanel({ dirty, onCreateDraft }: {
   const [error, setError] = useState('');
   const [statusError, setStatusError] = useState('');
   const changes = useRef(0);
+  const actionMarksInput = useRef<HTMLInputElement>(null);
   const task = plan?.tasks.find(item => item.shot === shot);
   const matchingCapture = session?.planId === plan?.planId && session?.shot === shot;
   const canCompose = !!task?.steps?.length && task.steps.every(step => !!step.frameCues?.length);
@@ -125,6 +126,24 @@ export function PreviewCapturePanel({ dirty, onCreateDraft }: {
       changes.current++;
       setWorking('');
     }
+  }
+
+  function createDraft(artifact: string) {
+    const file = actionMarksInput.current?.files?.[0];
+    if (!file) {
+      onCreateDraft(spec, shot, artifact);
+      return;
+    }
+    void perform('Reading reviewed action marks…', async () => {
+      let marks: unknown;
+      try {
+        marks = JSON.parse(await file.text());
+        if (!marks || typeof marks !== 'object' || Array.isArray(marks)) throw new Error();
+      } catch {
+        throw new Error('Choose a valid JSON file containing the reviewed action marks.');
+      }
+      onCreateDraft(spec, shot, artifact, marks);
+    });
   }
 
   function observe(action: 'action' | 'result' | 'cancel') {
@@ -176,9 +195,14 @@ export function PreviewCapturePanel({ dirty, onCreateDraft }: {
         {!!task.steps?.length ? <TaskSteps steps={task.steps} lastHold={task.holdMs} editPlan={task.editPlan}
           checks={matchingCapture ? session?.frameChecks : undefined} />
           : <p className="text-sm text-white/75">{task.intent.action} {task.intent.result}</p>}
+        {canCompose && !recording && <label className="text-xs text-white/70">
+          Reviewed action marks (JSON, optional with aligned input)
+          <input key={plan.planId + ':' + shot} ref={actionMarksInput} type="file"
+            accept=".json,application/json" disabled={dirty || !!working} />
+        </label>}
         {canCompose && !recording && (availableCapture ?
           <button type="button" className="primary" disabled={dirty || !!working}
-            onClick={() => onCreateDraft(spec, shot, availableCapture)}>Create review draft</button>
+            onClick={() => createDraft(availableCapture)}>Create review draft</button>
           : <details className="text-sm">
             <summary className="cursor-pointer">Use a saved recording</summary>
             <div className="mt-2 flex flex-wrap items-end gap-3">
@@ -186,7 +210,7 @@ export function PreviewCapturePanel({ dirty, onCreateDraft }: {
                 <input value={pastCapture} maxLength={32} onChange={event => setPastCapture(event.target.value.trim())} />
               </label>
               <button type="button" className="primary" disabled={dirty || !!working || !/^[a-f0-9]{32}$/.test(pastCapture)}
-                onClick={() => onCreateDraft(spec, shot, pastCapture)}>Create review draft</button>
+                onClick={() => createDraft(pastCapture)}>Create review draft</button>
             </div>
           </details>)}
         <div className="flex flex-wrap items-end gap-3">
