@@ -104,6 +104,8 @@ class RetentionOperations:
         configured_imports = self._configured_imports(live_config)
         artifacts = {p.stem: self._read('artifacts', p.stem) for p in (records / 'artifacts').glob('*.json')}
         protected = self._incident_artifacts()
+        for path in (records / 'preview-drafts').glob('*.json'):
+            protected.update(self._read('preview-drafts', path.stem)['media'].values())
         for identity in configured_imports:
             protected.add(self._read('imports', identity)['artifact_id'])
         for path in (records / 'imports').glob('*.json'):

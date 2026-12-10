@@ -595,6 +595,9 @@
         }
       }
     },
+    "previewStory": {
+      "$ref": "preview-story.v1.schema.json"
+    },
     "previewVideo": {
       "type": "object",
       "description": "App Preview video production configuration",

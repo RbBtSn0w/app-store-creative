@@ -66,6 +66,12 @@ def main() -> None:
                          "scripts/workspace_reclamation.py",
                          "scripts/record_app_window.py", "scripts/record_app_window.swift",
                          "scripts/produce_app_preview.py",
+                         "scripts/preview_story.py", "scripts/preview_camera.py", "scripts/preview_review.py",
+                         "scripts/preview_capture.py", "scripts/recording_session.py", "scripts/studio_capture.py",
+                         "scripts/capture_frame_cues.py", "scripts/preview_capture_edit.py", "scripts/preview_director.py",
+                         "scripts/render_preview_captions.swift", "schemas/preview-story.v1.schema.json",
+                         "assets/templates/preview-story.example.json",
+                         "schemas/preview-capture.v1.schema.json", "assets/templates/preview-capture.example.json",
                      "schemas/creative.config.schema.json", "assets/templates/creative.config.json",
                      "studio/dist/index.html"):
         require((runtime / required).is_file(), f"ADG skill payload missing {required}")

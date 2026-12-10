@@ -15,6 +15,11 @@ Publish approved media only. Use the official ASC plugin for current authenticat
 
 ## Managed Publication Handoff
 
+For a sealed editable story, the handoff obtains the poster time code from its
+reviewed final frame. Draft edits and Studio notes are local production records.
+Use the existing approved publication plan and verify remote transcoding,
+playback and poster presentation independently.
+
 Read [the lifecycle contract](../app-store-creative/references/lifecycle-contract.md). New work uses a sealed delivery, a publication plan with actual Git retrieval evidence, a separate exact-plan upload approval, and `publication export --confirm`. Do not use `.creative/asc-handoff.json` or a free-floating `publish` confirmation as approval evidence.
 
 Resolve live ASC resource IDs and reconcile the exported plan with fresh ASC state before external mutation. Execute only the human-approved plan through the official ASC plugin. Normalize actual executor observations into the lifecycle contract and use `publication observe`/`publication status`; keep upload, processing, playable video, and decoded poster gates separate. `publication normalize-asc-preview` converts supported official preview-list responses using an exact executor scope. It does not execute uploads, establish app/version/localization relationships, prove playback, or decode a poster. Unsupported response shapes must be reported, never inferred. Never submit a version for review.

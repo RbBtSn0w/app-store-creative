@@ -269,6 +269,14 @@ def verify_archive(package, expected_sha256=None):
         recipe_config, targets=scoped_targets, locales=scoped_locales
     )
     for entry in preview_entries:
+        if 'previewStory' in recipe_config:
+            from preview_story import plan_for_entry
+            from preview_take import source_hashes
+            story = plan_for_entry(recipe_config, entry)
+            if story:
+                for source, expected in source_hashes(package / 'recipe', story).items():
+                    if file_hashes.get('recipe/' + source) != expected:
+                        findings.append(f'Missing or changed story recipe source: {source}')
         src = entry['config'].get('source')
         if src:
             source = relative_name(src)
@@ -691,13 +699,21 @@ class DeliveryOperations:
                 scoped_targets = run.get('target', {}).get('targets') if isinstance(run.get('target'), dict) else None
                 scoped_locales = run.get('target', {}).get('locales') if isinstance(run.get('target'), dict) else None
                 expected = set(validator.declared_screenshots(run['config'], targets=scoped_targets, locales=scoped_locales))
+                poster_plans = {}
                 import video_engine
+                from preview_story import plan_for_entry
                 for entry in video_engine.resolve_preview_entries(
                     run['config'], targets=scoped_targets, locales=scoped_locales
                 ):
                     expected.add(entry['logical_path'])
                     epv = entry['config']
-                    if (epv.get('posterRequired', False)
+                    try:
+                        plan = plan_for_entry(run['config'], entry)
+                        if plan:
+                            poster_plans[entry['poster_path']] = plan
+                    except ValueError as error:
+                        errors.append(str(error))
+                    if (entry['poster_path'] in poster_plans or epv.get('posterRequired', False)
                             or any(closure[item]['role'] == 'poster'
                                    and closure[item]['logical_path'] == entry['poster_path']
                                    for item in candidate['artifacts'])):
@@ -721,6 +737,21 @@ class DeliveryOperations:
                             matching_previews = set(selected_previews)
                         if len(bound_previews) != 1 or bound_previews != (bound_previews & matching_previews):
                             errors.append('Poster must reference the selected preview: ' + record['logical_path'])
+                        elif record['logical_path'] in poster_plans:
+                            plan = poster_plans[record['logical_path']]
+                            preview = selected_previews[next(iter(bound_previews))]
+                            proofs = [closure[parent] for parent in record['inputs']
+                                      if closure[parent]['role'] == 'producer-evidence'
+                                      and closure[parent]['logical_path'].endswith('/poster-receipt.json')]
+                            proof = json.loads(self.object_path(proofs[0]['sha256']).read_bytes()) if len(proofs) == 1 else {}
+                            media_facts = proof.get('media', {})
+                            if (proof.get('source_artifact_id') != preview['id']
+                                    or proof.get('source_sha256') != preview['sha256']
+                                    or proof.get('timestamp_seconds') != plan['posterSeconds']
+                                    or media_facts.get('frame_index') != plan['posterFrame']
+                                    or media_facts.get('fps') != f"{plan['fps']}/1"
+                                    or not media_facts.get('time_base')):
+                                errors.append('Story poster frame differs from reviewed video time base: ' + record['logical_path'])
                     if not record['inputs']:
                         errors.append(f'Missing source provenance: {record["logical_path"]}')
                 with contextlib.redirect_stdout(io.StringIO()):

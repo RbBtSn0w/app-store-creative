@@ -33,6 +33,21 @@ The adapter registers the take and portable recording evidence, with partial fai
 
 ## Managed Timeline Execution
 
+For outcome-led cuts and reviewable revisions, follow the
+[editable story workflow](references/story-workflow.md). Define the task and
+its visible outcome, then run `preview capture-plan` before opening the recorder.
+Prepare the product off-camera and run the task through **App Previews → Capture a shot**
+in Studio or `preview record-shot` in the CLI. Drive the app with one live driver from
+recorder readiness through the visible result. Verify the decoded result through `preview capture-take`
+and bind the reviewed take to the story. Use
+`preview plan`, `draft`, `review`, and `propose` to work with the same
+contracts as Studio. Existing execution timelines continue through
+`preview produce`.
+
+Use short, focused cuts to remove cursor travel and waits. Set shot camera
+keyframes from visible UI, then hold the framing for the action and result.
+Review captions, highlights and every protected region in the muted player.
+
 Use the managed adapter for timeline encoding after obtaining real source takes. It snapshots source files, registers the portable timeline and artifact dependencies, holds an attempt lease, and records partial failures. The selected preview carries portable encoding-receipt and acceptance-frame dependencies; unresolved absolute paths in receipt data are rejected. Receipt references use sealed-package paths under `recipe/inputs`; replay the portable timeline into a separate output directory, never over an immutable delivery. This does not record the app UI or select/approve a candidate automatically.
 
 ```sh

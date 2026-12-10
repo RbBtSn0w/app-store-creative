@@ -12,6 +12,67 @@ def overlay_coordinate(value, bound, name):
     return value
 
 
+def box_filter(overlay, width, height, active):
+    from preview_story import rect
+    x, y, w, h = rect(overlay["region"], width, height)
+    if overlay["type"] == "mask":
+        style = "color=black:t=fill"
+    elif overlay["type"] == "highlight" and overlay.get("style", "accent") in ("accent", "success"):
+        style = ("color=0x25846b@0.94:t=3" if overlay.get("style") == "success"
+                 else "color=0x64dbff:t=4")
+    else:
+        raise ValueError("Unsupported box overlay")
+    return f"drawbox=x={x}:y={y}:w={w}:h={h}:{style}:enable='{active}'"
+
+
+def story_segment(index, segment, width, height, fps):
+    from preview_camera import Camera, WORK_SCALE
+    from preview_story import geometry
+    size = segment["source_size"]
+    mapping = segment["geometry"]
+    if geometry(*size, width, height, mapping["fit"], mapping.get("focus")) != mapping:
+        raise ValueError("Story segment geometry differs from the reviewed layout")
+    speed = float(segment["speed"])
+    if not 0.5 <= speed <= 2:
+        raise ValueError("Story speed must be 0.5–2")
+    start, duration = float(segment.get("start", 0)), float(segment["duration"])
+    total_frames = round(duration * fps)
+    still_frames = segment.get("result_still_frames", 0)
+    if type(still_frames) is not int or not 0 <= still_frames < total_frames:
+        raise ValueError("Invalid number of held result frames")
+    motion_frames = total_frames - still_frames
+    motion_duration = motion_frames / fps if still_frames else duration
+    filters = ["setpts=PTS-STARTPTS", f"trim=start={start}:duration={motion_duration * speed}"]
+    camera = None
+    size_factor = 1
+    timeline = segment.get("camera_timeline")
+    if "camera_timeline" in segment and (timeline is None or "camera" not in segment):
+        raise ValueError("Camera timeline requires shared keyframes")
+    if "camera" in segment:
+        camera = Camera(segment["camera"], size, (width, height), mapping, duration * 1000, timeline=timeline)
+        size_factor = WORK_SCALE
+    layers = segment.get("source_layers", [])
+    if not isinstance(layers, list) or len(layers) > 128:
+        raise ValueError("Invalid shot source layers")
+    # Burn privacy masks into decoded pixels before any scaling or retiming.
+    for layer in layers:
+        a, b = float(layer["start"]), float(layer["end"])
+        if not 0 <= a < b <= 86400:
+            raise ValueError("Invalid source layer interval")
+        filters.append(box_filter(layer, *size, f"gte(t,{a})*lt(t,{b})"))
+    x, y = mapping["offsetX"] * size_factor, mapping["offsetY"] * size_factor
+    canvas = f"{width * size_factor}:{height * size_factor}"
+    framing = f"crop={canvas}:{-x}:{-y}" if mapping["fit"] == "cover" else f"pad={canvas}:{x}:{y}"
+    filters.extend([f"setpts=(PTS-STARTPTS)/{speed}", f"fps={fps}", f"trim=end_frame={motion_frames}",
+                    f"scale={mapping['width'] * size_factor}:{mapping['height'] * size_factor}", framing])
+    if still_frames:
+        filters.append(f"tpad=stop_mode=clone:stop={still_frames}")
+    if camera:
+        filters.append(camera.filter(fps))
+    filters.append("setsar=1")
+    return f"[{index}:v:0]{','.join(filters)}[v{index}]"
+
+
 def build_command(contract: dict, output: Path, tools=None) -> list[str]:
     ffmpeg = tools.paths["ffmpeg"] if tools is not None else shutil.which("ffmpeg") or "ffmpeg"
     segments = contract.get("segments") or []
@@ -31,6 +92,9 @@ def build_command(contract: dict, output: Path, tools=None) -> list[str]:
     if abs(segment_total + end_duration - duration) > 0.01: raise ValueError("segment and end-card durations must equal output duration")
     command = [ffmpeg, "-hide_banner", "-nostdin", "-y"]
     for segment in segments:
+        if "geometry" in segment:
+            from preview_take import demuxer
+            command += ["-protocol_whitelist", "file", "-noautorotate", "-f", demuxer(Path(segment["path"]))]
         command += ["-i", str(Path(segment["path"]))]
     overlay_inputs = []
     for overlay in contract.get("overlays", []):
@@ -48,7 +112,9 @@ def build_command(contract: dict, output: Path, tools=None) -> list[str]:
     for i, segment in enumerate(segments):
         segment_duration = float(segment.get("duration", duration))
         start = float(segment.get("start", 0))
-        if fit_mode == "cover":
+        if "geometry" in segment:
+            filters.append(story_segment(i, segment, width, height, fps))
+        elif fit_mode == "cover":
             filters.append(
                 f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=increase,"
                 f"crop={width}:{height},setsar=1,fps={fps},trim=start={start}:duration={segment_duration},setpts=PTS-STARTPTS[v{i}]"
@@ -88,6 +154,7 @@ def build_command(contract: dict, output: Path, tools=None) -> list[str]:
         start = float(overlay["start"]); end = float(overlay["end"])
         if not 0 <= start < end <= duration: raise ValueError("overlay interval is outside output duration")
         target = f"v{index}o"
+        active = f"gte(t,{start})*lt(t,{end})" if contract.get("story") else f"between(t,{start},{end})"
         if overlay.get("type") == "text":
             escaped = str(overlay["text"]).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
             filters.append(f"[{current}]drawtext=text='{escaped}':x=(w-text_w)/2:y=h*0.85:enable='between(t,{start},{end})'[{target}]")
@@ -95,8 +162,10 @@ def build_command(contract: dict, output: Path, tools=None) -> list[str]:
             source_index = overlay_inputs[image_index]; image_index += 1
             x = overlay_coordinate(overlay.get('x', 0), width, 'x')
             y = overlay_coordinate(overlay.get('y', 0), height, 'y')
-            filters.append(f"[{source_index}:v:0]format=rgba[overlay{index}];[{current}][overlay{index}]overlay=x={x}:y={y}:enable='between(t,{start},{end})'[{target}]")
-        else: raise ValueError("overlay type must be text or image")
+            filters.append(f"[{source_index}:v:0]format=rgba[overlay{index}];[{current}][overlay{index}]overlay=x={x}:y={y}:enable='{active}'[{target}]")
+        elif overlay.get("type") in ("mask", "highlight") and contract.get("story"):
+            filters.append(f"[{current}]{box_filter(overlay, width, height, active)}[{target}]")
+        else: raise ValueError("Unsupported overlay type")
         current = target
     command += ["-filter_complex", ";".join(filters), "-map", f"[{current}]", "-map", "[a]", "-t", str(duration),
                 "-r", str(fps), "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "aac",
@@ -106,8 +175,9 @@ def build_command(contract: dict, output: Path, tools=None) -> list[str]:
 
 def validate_output(path: Path, contract: dict, tools=None) -> dict:
     probe = subprocess.run([tools.paths["ffprobe"] if tools is not None else "ffprobe", "-v", "error", "-show_entries",
-                            "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate", "-of", "json", str(path)],
-                           check=True, text=True, capture_output=True)
+                            "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,"
+                            "time_base,duration,nb_frames,pix_fmt,sample_aspect_ratio", "-of", "json", str(path)],
+                           check=True, text=True, capture_output=True, timeout=30)
     payload = json.loads(probe.stdout); streams = payload.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"), None); audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     if not video or video.get("codec_name") != "h264" or [video.get("width"), video.get("height")] != [contract["width"], contract["height"]]: raise ValueError("output video contract mismatch")
@@ -115,6 +185,12 @@ def validate_output(path: Path, contract: dict, tools=None) -> dict:
     if abs(n / d - float(contract["fps"])) > 0.01: raise ValueError("output fps mismatch")
     if abs(float(payload["format"]["duration"]) - float(contract["duration"])) > 0.05: raise ValueError("output duration mismatch")
     if not audio or audio.get("codec_name") != "aac": raise ValueError("output AAC audio is required")
+    if contract.get("story"):
+        rate = float(contract["fps"])
+        if (int(video.get("nb_frames", 0)) != round(rate * float(contract["duration"]))
+                or abs(float(video["duration"]) - float(contract["duration"])) >= 0.5 / rate
+                or video.get("pix_fmt") != "yuv420p" or video.get("sample_aspect_ratio") != "1:1"):
+            raise ValueError("Story video does not contain the complete reviewed frame grid")
     return payload
 
 
@@ -126,9 +202,10 @@ def digest(path: Path) -> str:
         return result.hexdigest()
 
 
-def probe_media(path: Path, tools=None) -> dict:
-    result = subprocess.run([tools.paths["ffprobe"] if tools is not None else "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
-                            check=True, text=True, capture_output=True)
+def probe_media(path: Path, tools=None, input_args=()) -> dict:
+    result = subprocess.run([tools.paths["ffprobe"] if tools is not None else "ffprobe", "-v", "error",
+                            *input_args, "-show_streams", "-show_format", "-of", "json", str(path)],
+                            check=True, text=True, capture_output=True, timeout=30)
     return json.loads(result.stdout)
 
 
@@ -137,10 +214,22 @@ def preflight_sources(contract: dict, tools=None) -> list[dict]:
     has_custom_audio = bool(contract.get("audio_source"))
     for segment in contract["segments"]:
         path = Path(segment["path"]).resolve()
-        probe = probe_media(path, tools)
+        if "geometry" in segment:
+            from preview_take import media_probe
+            probe = media_probe(path, tools)[0]
+        else:
+            probe = probe_media(path, tools)
         if not any(s.get("codec_type") == "video" for s in probe.get("streams", [])):
             raise ValueError(f"source has no video: {path}")
-        if float(segment.get("start", 0)) + float(segment["duration"]) > float(probe["format"]["duration"]) + 0.01:
+        motion_duration = float(segment["duration"])
+        if "result_still_frames" in segment:
+            still_frames = segment["result_still_frames"]
+            fps = float(contract.get("fps", 0))
+            if ("geometry" not in segment or not math.isfinite(fps) or fps <= 0
+                    or type(still_frames) is not int or not 0 <= still_frames < round(motion_duration * fps)):
+                raise ValueError("Invalid number of held result frames")
+            motion_duration -= still_frames / fps
+        if float(segment.get("start", 0)) + motion_duration * float(segment.get("speed", 1)) > float(probe["format"]["duration"]) + 0.01:
             raise ValueError(f"segment exceeds source duration: {path}")
         source_has_audio = any(s.get("codec_type") == "audio" for s in probe.get("streams", []))
         if segment.get("has_audio") is True and not source_has_audio and not has_custom_audio:
@@ -149,7 +238,10 @@ def preflight_sources(contract: dict, tools=None) -> list[dict]:
             segment["has_audio"] = False
         elif segment.get("has_audio") is None:
             segment["has_audio"] = source_has_audio
-        sources.append({"path": str(path), "sha256": digest(path), "probe": probe})
+        sha = digest(path)
+        if "expected_sha256" in segment and sha != segment["expected_sha256"]:
+            raise ValueError("Story recording bytes differ from the reviewed take")
+        sources.append({"path": str(path), "sha256": sha, "probe": probe})
     if contract.get("audio_source"):
         audio_path = Path(contract["audio_source"]).resolve()
         if not audio_path.exists():
@@ -165,7 +257,7 @@ def preflight_sources(contract: dict, tools=None) -> list[dict]:
     return sources
 
 
-def execute(contract: dict, output: Path, receipt: Path, snapshot: Path) -> dict:
+def execute(contract: dict, output: Path, receipt: Path, snapshot: Path, *, cache_root=None) -> dict:
     output, receipt, snapshot = (path.parent.resolve() / path.name for path in (output, receipt, snapshot))
     command = build_command(contract, output)
     for path in (output, receipt, snapshot):
@@ -178,22 +270,49 @@ def execute(contract: dict, output: Path, receipt: Path, snapshot: Path) -> dict
     filters = subprocess.run([tools.paths["ffmpeg"], "-hide_banner", "-filters"], check=True, capture_output=True, text=True).stdout
     if any(o.get("type") == "text" for o in contract.get("overlays", [])) and "drawtext" not in filters:
         raise ValueError("this ffmpeg build lacks drawtext; use an image overlay or a build with drawtext")
+    camera_implementation = None
+    if any("camera" in segment for segment in contract["segments"]):
+        if "zoompan" not in filters:
+            raise ValueError("This FFmpeg build lacks zoompan required by the shot camera")
+        camera_implementation = digest(Path(__file__).with_name("preview_camera.py"))
     sources = preflight_sources(contract, tools)
     for path in (output, receipt, snapshot): path.parent.mkdir(parents=True, exist_ok=True)
+    cache_key = ""
+    if cache_root is not None:
+        from preview_render_cache import fingerprint
+        source_hashes = {item["path"]: item["sha256"] for item in sources}
+        identity = json.loads(json.dumps(contract))
+        for item in [*identity["segments"], *identity.get("overlays", []), identity.get("end_card") or {}]:
+            if item.get("path"):
+                item["path"] = source_hashes[str(Path(item["path"]).resolve())]
+        if identity.get("audio_source"):
+            identity["audio_source"] = source_hashes[str(Path(identity["audio_source"]).resolve())]
+        renderer = {"contract": identity, "tools": tools.evidence, "encoder": digest(Path(__file__))}
+        if camera_implementation:
+            renderer["camera"] = camera_implementation
+        cache_key = fingerprint(renderer)
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
         encoded = Path(scratch) / output.name
         actual_command = build_command(contract, encoded, tools)
-        subprocess.run(actual_command, check=True, capture_output=True)
-        probe = validate_output(encoded, contract, tools)
         image = Path(scratch) / "acceptance.png"
         # Six evenly spaced real frames; editorial review remains a human decision.
         snapshot_command = [tools.paths["ffmpeg"], "-hide_banner", "-nostdin", "-y", "-i", str(encoded),
                             "-vf", f"fps=6/{float(contract['duration'])},scale=480:-1,tile=3x2",
                             "-frames:v", "1", str(image)]
-        subprocess.run(snapshot_command, check=True, capture_output=True)
-        if any(digest(Path(s["path"])) != s["sha256"] for s in sources):
-            raise ValueError("source changed while producing preview")
-        tools.verify()
+        from preview_render_cache import entry, restore, remember
+        with entry(cache_root, "video", cache_key) as cached:
+            products = {"preview.mp4": encoded, "frames.png": image}
+            cache_hit = restore(cached, products)
+            if not cache_hit:
+                subprocess.run(actual_command, check=True, capture_output=True, timeout=300)
+            probe = validate_output(encoded, contract, tools)
+            if not cache_hit:
+                subprocess.run(snapshot_command, check=True, capture_output=True, timeout=60)
+            if any(digest(Path(s["path"])) != s["sha256"] for s in sources):
+                raise ValueError("source changed while producing preview")
+            tools.verify()
+            if not cache_hit:
+                remember(cached, products)
         result = {"schema_version": 1, "tools": tools.evidence, "producer": "app-store-creative", "kind": "preview-production",
                   "contract_sha256": hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest(),
                   "sources": sources, "contract": contract, "segments": contract["segments"],
@@ -201,6 +320,10 @@ def execute(contract: dict, output: Path, receipt: Path, snapshot: Path) -> dict
                   "output": {"path": str(output.resolve()), "sha256": digest(encoded), "probe": probe},
                   "acceptance_snapshot": {"path": str(snapshot.resolve()), "sha256": digest(image)},
                   "snapshot_command": snapshot_command, "uploaded": False}
+        if cache_root is not None:
+            result["derivative"] = {"fingerprint": cache_key, "reused": cache_hit}
+        if camera_implementation:
+            result["camera_sha256"] = camera_implementation
         from safe_staging import staged_file
         for source, destination in ((image, snapshot), (encoded, output)):
             with staged_file(destination.parent) as staged:

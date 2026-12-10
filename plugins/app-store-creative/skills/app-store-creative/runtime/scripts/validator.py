@@ -250,7 +250,18 @@ def _run_validation(
     preview = config.get("previewVideo", {}) or {}
     preview_entries = video_engine.resolve_preview_entries(config, targets=targets, locales=locales)
     preview_entries_by_path = {entry["logical_path"]: entry for entry in preview_entries}
+    story_outputs = {}
     for entry in preview_entries:
+        if "previewStory" in config:
+            from preview_story import plan_for_entry
+            from preview_take import source_hashes
+            try:
+                story = plan_for_entry(config, entry)
+                if story:
+                    story_outputs[entry["logical_path"]] = story
+                    sources.update(source_hashes(repo_root, story))
+            except (OSError, ValueError) as error:
+                errors.append(str(error))
         src = entry["config"].get("source")
         if src and (repo_root / src).is_file():
             sources[str(src)] = compute_sha256(repo_root / src)
@@ -278,7 +289,8 @@ def _run_validation(
     for entry in preview_entries:
         lp = entry["config"]
         source = lp.get("source")
-        if not source or not (repo_root / source).is_file():
+        is_story = entry["logical_path"] in story_outputs
+        if not is_story and (not source or not (repo_root / source).is_file()):
             if entry["mode"] == "locale":
                 errors.append(f"Enabled previewVideo for {entry['locale']} requires an existing real source recording")
             elif entry["mode"] == "target":
@@ -287,7 +299,7 @@ def _run_validation(
                 errors.append("Enabled previewVideo requires an existing real source recording")
         if not (art_dir / entry["logical_path"]).is_file():
             errors.append(f"Missing declared App Preview: {entry['logical_path']}")
-        if lp.get("posterRequired") and not (art_dir / entry["poster_path"]).is_file():
+        if (is_story or lp.get("posterRequired")) and not (art_dir / entry["poster_path"]).is_file():
             errors.append(f"Missing declared poster: {entry['poster_path']}")
 
     slot_counts: Dict[Tuple[str, str], int] = {}
@@ -521,9 +533,10 @@ def _run_validation(
                     raise ValueError("App Preview requires 15-30 seconds and at most 30 fps")
                 if (width, height) != expected_size:
                     raise ValueError(f"App Preview dimensions must be {expected_size}")
-            if abs(fps - float(v_preview.get("fps", 30))) > .01:
+            timing = story_outputs.get(rel_str, v_preview)
+            if abs(fps - float(timing.get("fps", 30))) > .01:
                 raise ValueError("App Preview fps differs from configuration")
-            if (v_preview.get("enabled") or preview_entries) and abs(duration - float(v_preview.get("duration", 20))) > .05:
+            if (v_preview.get("enabled") or preview_entries) and abs(duration - float(timing.get("duration", 20))) > .05:
                 raise ValueError("App Preview duration differs from configuration")
             v_rec = {"sha256": sha, "type": "video", "size_bytes": size_bytes,
                      "duration": duration, "fps": fps, "width": width, "height": height,

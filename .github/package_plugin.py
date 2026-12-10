@@ -41,6 +41,12 @@ def main():
                          "scripts/event_assessment.py", "schemas/event-brief.v1.schema.json",
                          "schemas/event-inputs.v1.schema.json",
                          "assets/templates/events/walking-week.json", "scripts/produce_app_preview.py",
+                         "scripts/preview_story.py", "scripts/preview_camera.py", "scripts/preview_review.py", "scripts/preview_story_media.py",
+                         "scripts/preview_capture.py", "scripts/recording_session.py", "scripts/studio_capture.py",
+                         "scripts/capture_frame_cues.py", "scripts/preview_capture_edit.py", "scripts/preview_director.py",
+                         "scripts/render_preview_captions.swift", "scripts/recognize_preview_result.swift",
+                         "schemas/preview-story.v1.schema.json", "assets/templates/preview-story.example.json",
+                         "schemas/preview-capture.v1.schema.json", "assets/templates/preview-capture.example.json",
                          "schemas/creative.config.schema.json", "assets/templates/creative.config.json",
                          "studio/dist/index.html"):
             if not (runtime / required).is_file():

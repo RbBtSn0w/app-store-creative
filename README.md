@@ -93,6 +93,11 @@ Prepare a campaign-specific App Store page from release evidence. Use `cpp disco
 
 ## Managed production and release
 
+For an editable App Preview, bind real footage to a story and create a local
+draft before exporting a release candidate. See the [video workflow](
+plugins/app-store-creative/skills/app-store-preview-producer/references/story-workflow.md)
+for the CLI, Studio revisions, Capture interchange and archive replay.
+
 Import authentic product captures through `input import`. Use managed screenshot export, `preview record`, `preview produce`, and `preview poster` for production. Each attempt owns its lease and isolated working files; failed or interrupted output remains evidence, and retries create new attempts.
 
 ```sh

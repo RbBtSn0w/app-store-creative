@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "copy-question",
+  "benefit": "Copy a prepared question from a saved selection.",
+  "shots": [
+    {
+      "id": "copy",
+      "scene": "question",
+      "purpose": "Show the selection becoming a copyable question.",
+      "startState": "A saved selection is open.",
+      "action": "Adjust the range, open the preview and choose Copy.",
+      "result": "The copied confirmation appears.",
+      "holdMs": 2000
+    }
+  ],
+  "takes": {
+    "mac-en": {
+      "source": "takes/question.mp4",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "width": 2560,
+      "height": 1600,
+      "durationMs": 39210,
+      "timeBase": "1/1000",
+      "locale": "en-US",
+      "target": "mac_16_10",
+      "provenance": "import",
+      "revision": null
+    }
+  },
+  "variants": {
+    "en-US/mac_16_10": {
+      "shots": [
+        {
+          "id": "copy",
+          "take": "mac-en",
+          "actionMs": 13750,
+          "result": {
+            "startMs": 28960,
+            "endMs": 31960,
+            "region": [
+              400,
+              1531,
+              500,
+              17
+            ],
+            "method": "frame-review"
+          },
+          "fit": "pad",
+          "camera": [
+            {"atMs": 0, "center": [1280, 800], "zoom": 1},
+            {"atMs": 200, "center": [1280, 800], "zoom": 1},
+            {"atMs": 650, "center": [740, 1410], "zoom": 1.6}
+          ],
+          "captions": [
+            {
+              "id": "benefit",
+              "text": "Copy a question from your selection.",
+              "startMs": 0,
+              "endMs": 5500,
+              "position": "top",
+              "style": "compact",
+              "align": "left"
+            }
+          ]
+        }
+      ],
+      "poster": {
+        "shot": "copy",
+        "sourceMs": 29700
+      }
+    }
+  }
+}

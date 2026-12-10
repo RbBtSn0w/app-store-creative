@@ -228,6 +228,8 @@ def produce_preview_from_config(
     output_dir: Optional[Path] = None,
     locales: Optional[List[str]] = None,
     targets: Optional[List[str]] = None,
+    *,
+    cache_root: Optional[Path] = None,
 ) -> Optional[Dict[str, Any]]:
     """Produce Apple-compliant App Preview video(s) from creative.config.json."""
     from configuration_layers import discover_config_path
@@ -247,6 +249,13 @@ def produce_preview_from_config(
         target_out = out_root / logical_path
         if not target_out.resolve().is_relative_to(out_root.resolve()):
             raise ValueError("Preview output path escapes output directory")
+
+        if "previewStory" in config:
+            from preview_story import plan_for_entry
+            story = plan_for_entry(config, entry)
+            if story:
+                from preview_story_media import render
+                return render(repo_root, entry, story, target_out, cache_root=cache_root)
 
         src_rel = p_cfg.get("source")
         if not src_rel:

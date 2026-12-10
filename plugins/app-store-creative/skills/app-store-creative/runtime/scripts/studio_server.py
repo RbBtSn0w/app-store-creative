@@ -6,6 +6,7 @@ import json
 import base64
 import studio_contract as contract
 import mimetypes
+import os
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +29,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
     repo_root: Path = Path.cwd()
     studio_dist: Path = Path(__file__).resolve().parent.parent / "studio" / "dist"
     config_path: Path = Path.cwd() / "creative.config.json"
+    capture = None
 
     def log_message(self, format, *args):
         # Suppress routine request logging to keep CLI output clean
@@ -65,6 +67,31 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         if not self._local_request():
             return
         path = urllib.parse.unquote(self.path.split("?")[0])
+        if path == '/api/preview-capture' or path.startswith('/api/preview-capture/'):
+            self._preview_capture_get(path)
+            return
+        if path == '/api/preview-story' or path.startswith('/api/preview-story/'):
+            from artifact_lifecycle import Lifecycle
+            import preview_review
+            try:
+                if urllib.parse.urlsplit(self.path).query:
+                    raise ValueError('Preview review uses the saved project configuration')
+                core = Lifecycle.from_configuration(self.repo_root, self.config_path)
+                if path == '/api/preview-story':
+                    result = preview_review.status(core)
+                    self._json(result, etag='"' + result['revision'] + '"')
+                else:
+                    match = re.fullmatch(r'/api/preview-story/([0-9a-f]{32})/(video|poster|frames|recipe)', path)
+                    if not match:
+                        self._json({'error': 'Unknown draft media'}, 404)
+                        return
+                    draft, kind = match.groups()
+                    content_type = {'video': 'video/mp4', 'poster': 'image/png', 'frames': 'image/png',
+                                    'recipe': 'application/json; charset=utf-8'}
+                    self._serve_file(preview_review.media(core, draft, kind), content_type[kind])
+            except (OSError, ValueError, KeyError) as error:
+                self._json({'error': str(error)}, 400)
+            return
         if path == '/api/cpp' or path.startswith('/api/cpp/'):
             import cpp_campaign as cpp
             from cpp_delivery import review_assets, review_html
@@ -474,13 +501,31 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         path = urllib.parse.unquote(self.path.split('?')[0])
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            if length <= 0 or length > 30 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
-                self._json({"ok": False, "error": "Request size must be between 1 byte and 30 MB"}, 413)
+            limit = 16 * 1024 if path == '/api/preview-capture' else 30 * 1024 * 1024
+            if length <= 0 or length > limit or self.headers.get('Transfer-Encoding'):
+                self._json({"ok": False, "error": "Request size is outside the allowed range"}, 413)
                 return
             self.connection.settimeout(20)
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError('Request must be a JSON object')
+            if path == '/api/preview-capture':
+                from studio_capture import CaptureConflict
+                if self.capture is None:
+                    self._json({'error': 'Capture is available in interactive Studio'}, 404)
+                elif urllib.parse.urlsplit(self.path).query:
+                    raise ValueError('Capture actions do not accept query overrides')
+                else:
+                    try:
+                        self._json(self.capture.perform(payload))
+                    except CaptureConflict as error:
+                        self._json({'error': str(error)}, 409)
+                    except OSError as error:
+                        self._json({'error': str(error)}, 400)
+                return
+            if path == '/api/preview-story':
+                self._preview_story_action(payload)
+                return
             if path.startswith('/api/cpp/') and path.endswith('/order'):
                 import cpp_campaign as cpp
                 _, _, _, key, _ = path.split('/')
@@ -771,16 +816,22 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                         consolidated_layout=consolidated,
                     )
                     if layers:
-                        previous_core = Lifecycle.from_configuration(self.repo_root, self.config_path)
+                        from preview_review_apply import recover, require_idle
+                        previous_core = recover(Lifecycle.from_configuration(self.repo_root, self.config_path))
+                        if previous_core._configuration_layers != layers:
+                            self._json({"ok": False, "error": "A preview application recovered. Reload before saving."}, 409)
+                            return
                         owned = (previous_core.paths.workspace / 'owner.json').exists()
                         if owned and previous_core.paths.binding() != paths.binding():
                             raise ValueError('Existing storage requires explicit relocate before changing roots')
                         if owned and layers.project_config.get('project', {}).get('id') != payload.get('project', {}).get('id'):
                             raise ValueError('Managed project identity cannot change during configuration save')
                         previous_core.backup_configuration(layers.project_bytes, 'studio-user')
-                        if load(self.repo_root, self.config_path) != layers:
-                            raise ValueError('Configuration layers changed before save')
-                    contract.atomic_json(self.config_path, payload)
+                        with previous_core.transaction():
+                            require_idle(previous_core)
+                            contract.atomic_json(self.config_path, payload)
+                    else:
+                        contract.atomic_json(self.config_path, payload)
                     updated = load(self.repo_root, self.config_path)
                     self._json({"ok": True}, etag='"' + updated.revision + '"')
                 return
@@ -894,6 +945,7 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
                         targets=[payload['target']] if scope == 'selected' else None,
                         locales=[payload['locale']] if scope == 'selected' else None,
                         platform=export_platform,
+                        with_video=payload.get('with_video') is True,
                         progress=progress, expected_revision=self.headers.get('If-Match'))
                     validation = result['validation']
                     self.job.update(running=False, completed=result['export']['total_rendered'], validation=validation,
@@ -909,7 +961,134 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
         except Exception as error:
             self._json({"ok": False, "error": str(error)}, 500)
 
+    def _preview_capture_get(self, path):
+        if self.capture is None:
+            self._json({'error': 'Capture is available in interactive Studio'}, 404)
+            return
+        try:
+            query = urllib.parse.urlsplit(self.path).query
+            if path == '/api/preview-capture/plan':
+                parameters = urllib.parse.parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+                if parameters.keys() - {'spec'}:
+                    raise ValueError('Supply one project-relative capture specification')
+                self._json(self.capture.plan(parameters.get('spec', ['capture.json'])[0]))
+            elif query:
+                raise ValueError('Capture status and media do not accept query overrides')
+            elif path == '/api/preview-capture':
+                self._json({'capture': self.capture.status()})
+            else:
+                match = re.fullmatch(r'/api/preview-capture/([0-9a-f]{32})/video', path)
+                if not match:
+                    self._json({'error': 'Unknown capture resource'}, 404)
+                    return
+                self._serve_video(self.capture.media(match[1]))
+        except (OSError, ValueError, KeyError) as error:
+            self._json({'error': str(error)}, 400)
+
+    def _preview_story_action(self, payload):
+        from artifact_lifecycle import Lifecycle
+        import preview_review
+        import preview_review_apply
+        if urllib.parse.urlsplit(self.path).query:
+            raise ValueError('Preview review does not accept query overrides')
+        payload = dict(payload)
+        action = payload.pop('action', None)
+        fields = {'draft': {'variant', 'proposal'}, 'capture-draft': {'spec', 'shot', 'artifact', 'captions', 'duration'},
+                  'propose': {'variant', 'edit', 'reason'},
+                  'note': {'draft', 'text'}, 'decision': {'proposal', 'decision'},
+                  'apply-plan': {'proposal'}, 'apply': {'proposal', 'operation', 'previewDigest'}}
+        optional = {'capture-draft': {'actionMarks'}, 'note': {'outputMs', 'outputFrame'},
+                    'propose': {'draft', 'recipeSha256'}, 'decision': {'draft'},
+                    'apply-plan': {'restoreOf'}, 'apply': {'restoreOf'}}
+        if (not isinstance(action, str) or action not in fields or not fields[action] <= payload.keys()
+                or payload.keys() - fields[action] - optional.get(action, set())):
+            raise ValueError('Supply the exact fields for a preview review action')
+        with contract.WRITE_LOCK:
+            core = preview_review_apply.recover(Lifecycle.from_configuration(self.repo_root, self.config_path))
+            expected = core._configuration_layers.revision
+            supplied = re.fullmatch(r'"([0-9a-f]{64})"', self.headers.get('If-Match', ''))
+            if not supplied or (action != 'apply' and supplied[1] != expected):
+                self._json({'error': 'Project changed; reload the current story'}, 409)
+                return
+            if action not in ('draft', 'capture-draft'):
+                if action == 'note':
+                    result = preview_review.note(core, payload)
+                elif action == 'propose':
+                    result = preview_review.propose(core, payload['variant'], expected, payload['edit'], payload['reason'],
+                                                    draft=payload.get('draft'), recipe_sha256=payload.get('recipeSha256'))
+                elif action == 'apply-plan':
+                    result = preview_review_apply.plan(core, payload['proposal'], expected, payload.get('restoreOf'))
+                else:
+                    if self.job.get('running'):
+                        self._json({'error': 'Wait for the production job to finish'}, 409)
+                        return
+                    if action == 'apply':
+                        result = preview_review_apply.commit(core, payload['proposal'], supplied[1], payload['operation'],
+                                                             payload['previewDigest'], payload.get('restoreOf'))
+                    else:
+                        if payload['decision'] == 'accepted' and not payload.get('draft'):
+                            raise ValueError('Select the exact rendered proposal draft before accepting')
+                        result = preview_review.decide(core, payload['proposal'], expected, payload['decision'],
+                                                       draft=payload.get('draft'))
+                self._json(result)
+                return
+            if self.job.get('running'):
+                self._json({'error': 'A production job is already running'}, 409)
+                return
+            self.job.clear()
+            self.job.update(running=True, stage='preview-draft', variant=payload.get('variant'))
+        try:
+            if action == 'capture-draft':
+                result = preview_review.capture_draft(core, payload['spec'], payload['shot'], payload['artifact'],
+                                                      expected, payload['captions'], payload['duration'],
+                                                      action_marks=payload.get('actionMarks'))
+            else:
+                result = preview_review.render(core, payload['variant'], expected, payload['proposal'])
+            self._json(result)
+        finally:
+            self.job['running'] = False
+
+    def _serve_video(self, file_path):
+        with os.fdopen(os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+            size = os.fstat(stream.fileno()).st_size
+            start, end = 0, size - 1
+            requested = self.headers.get('Range')
+            if requested:
+                match = re.fullmatch(r'bytes=(\d{0,20})-(\d{0,20})', requested)
+                if match and any(match.groups()):
+                    low, high = match.groups()
+                    start = int(low) if low else max(0, size - int(high))
+                    end = min(end, int(high)) if low and high else end
+                if not match or not any(match.groups()) or not 0 <= start <= end < size:
+                    self.send_response(416)
+                    self.send_header('Content-Range', f'bytes */{size}')
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+            self.send_response(206 if requested else 200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(end - start + 1))
+            if requested:
+                self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+            self.end_headers()
+            stream.seek(start)
+            remaining = end - start + 1
+            try:
+                while remaining:
+                    data = stream.read(min(remaining, 256 * 1024))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    remaining -= len(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def _serve_file(self, file_path: Path, content_type: Optional[str] = None, content=None):
+        if content_type == 'video/mp4' and content is None:
+            self._serve_video(file_path)
+            return
         if not content_type:
             suffix = file_path.suffix.lower()
             if suffix in (".js", ".mjs"):
@@ -938,14 +1117,18 @@ class StudioRequestHandler(SimpleHTTPRequestHandler):
             self.send_error(500, f"Error reading file: {e}")
 
 
-def make_handler(root, config, config_bytes=None, asset_bytes=None):
+def make_handler(root, config, config_bytes=None, asset_bytes=None, *, capture_enabled=False):
     """Bind immutable server identity without mutating a global handler class."""
     cfg = Path(config)
     if cfg.is_symlink() or cfg.parent.is_symlink():
         raise ValueError('Configuration must be a regular file without symlinks')
+    capture = None
+    if capture_enabled:
+        from studio_capture import StudioCapture
+        capture = StudioCapture(root.resolve(), cfg.resolve())
     return type('ProjectStudioHandler', (StudioRequestHandler,), {
         'repo_root': root.resolve(), 'config_path': cfg.resolve(),
-        'config_bytes': config_bytes, 'asset_bytes': asset_bytes or {}, 'job': {'running': False},
+        'config_bytes': config_bytes, 'asset_bytes': asset_bytes or {}, 'job': {'running': False}, 'capture': capture,
     })
 
 
@@ -954,7 +1137,7 @@ def run_studio_server(port: int = 3100, repo_root: Optional[Path] = None, config
     from configuration_layers import resolve_regular_config_path
     repo = (repo_root or Path.cwd()).resolve()
     cfg = resolve_regular_config_path(repo, config_path)
-    handler = make_handler(repo, cfg)
+    handler = make_handler(repo, cfg, capture_enabled=True)
 
     ThreadingHTTPServer.allow_reuse_address = True
     server_address = ("127.0.0.1", port)
@@ -966,6 +1149,7 @@ def run_studio_server(port: int = 3100, repo_root: Optional[Path] = None, config
         print("\nStopping Studio server...")
     finally:
         httpd.server_close()
+        handler.capture.close()
 
 
 if __name__ == "__main__":

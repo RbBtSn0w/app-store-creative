@@ -39,7 +39,7 @@ export function CandidatePreviewMedia({ candidateId, assets }: Props) {
       return (
         <div key={scope || 'default'} className="space-y-3">
           {scope && <p className="text-xs font-mono text-white/60">{scope}</p>}
-          {previewUrl && <video aria-label={scope ? `App Preview (${scope})` : 'App Preview'} controls preload="metadata"
+          {previewUrl && <video aria-label={scope ? `App Preview (${scope})` : 'App Preview'} controls muted playsInline preload="metadata"
             className="w-full rounded-lg" src={previewUrl}
             poster={posterUrl} />}
           {posterUrl && <a href={posterUrl} target="_blank" rel="noreferrer">

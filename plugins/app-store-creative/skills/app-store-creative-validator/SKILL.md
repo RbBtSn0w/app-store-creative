@@ -27,6 +27,12 @@ Missing, stale, or contradictory remote evidence remains unproven. The official 
 
 ## Review
 
+On the rendered App Preview, review the setup, each required result, legibility
+at small size, sensitive-region coverage, and the poster. An editable story
+provides projected regions and source/output time references for these checks.
+Local validation records media facts. Record playback and viewer understanding
+as separate review evidence.
+
 Read [validation.md](references/validation.md). Compare the candidate's selected artifacts with its declared media matrix, current inputs, hashes, dimensions, locale, order, and provenance. Inspect every screenshot, play each selected preview in full, and inspect its selected poster for product authenticity and visual defects. Acceptance frames or contact sheets alone do not prove timing, transitions, or complete playback. Use the official ASC plugin for fresh remote reads. Return defects to their producing attempts and record a new candidate after repairs; validation never edits existing media or grants approval.
 
 Poster media validation honors `previewVideo.posterRequired`. A present poster

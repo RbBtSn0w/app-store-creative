@@ -1,0 +1,621 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "preview-story.v1.schema.json",
+  "title": "Editable App Preview Story v1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "benefit",
+    "shots",
+    "takes",
+    "variants"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "benefit": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400
+    },
+    "shots": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/intent"
+      },
+      "minItems": 1,
+      "maxItems": 24
+    },
+    "takes": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/take"
+      },
+      "maxProperties": 100
+    },
+    "variants": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/variant"
+      }
+    },
+    "references": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 400
+      },
+      "maxItems": 64
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "span": {
+      "type": "object",
+      "required": [
+        "startMs",
+        "endMs"
+      ],
+      "properties": {
+        "startMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "endMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        }
+      },
+      "additionalProperties": false
+    },
+    "regionFields": {
+      "type": "object",
+      "required": [
+        "startMs",
+        "endMs",
+        "region"
+      ],
+      "properties": {
+        "startMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "endMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "region": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8192
+          },
+          "minItems": 4,
+          "maxItems": 4
+        }
+      }
+    },
+    "region": {
+      "$ref": "#/$defs/regionFields",
+      "unevaluatedProperties": false
+    },
+    "highlight": {
+      "$ref": "#/$defs/regionFields",
+      "properties": {
+        "style": {
+          "enum": ["accent", "success"]
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "cameraKeyframe": {
+      "type": "object",
+      "required": ["atMs", "center", "zoom"],
+      "properties": {
+        "atMs": {
+          "description": "Milliseconds from the start of the shot or its shared camera timeline.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "center": {
+          "description": "Camera center [x, y] in decoded source pixels.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"type": "integer", "minimum": 0, "maximum": 8191}
+        },
+        "zoom": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 2.5
+        }
+      },
+      "additionalProperties": false
+    },
+    "intent": {
+      "type": "object",
+      "required": [
+        "id",
+        "scene",
+        "purpose",
+        "startState",
+        "action",
+        "result",
+        "holdMs"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "scene": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "startState": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "result": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "holdMs": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 30000
+        }
+      },
+      "additionalProperties": false
+    },
+    "take": {
+      "type": "object",
+      "required": [
+        "source",
+        "sha256",
+        "width",
+        "height",
+        "durationMs",
+        "timeBase",
+        "locale",
+        "target",
+        "provenance",
+        "revision"
+      ],
+      "properties": {
+        "orientation": { "enum": ["landscape", "portrait", "square"] },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*[\\\\:])[^/]+(?:/[^/]+)*$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "captureFingerprint": {
+          "description": "Verified capture task input identity.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 8192
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "timeBase": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,8}/[1-9][0-9]{0,8}$"
+        },
+        "locale": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provenance": {
+          "enum": [
+            "import",
+            "capture",
+            "native",
+            "simulator",
+            "fixture"
+          ]
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_.-]{1,80}$"
+        },
+        "sensitive": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/region"
+          },
+          "minItems": 0,
+          "maxItems": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "caption": {
+      "type": "object",
+      "required": [
+        "id",
+        "text",
+        "startMs",
+        "endMs",
+        "position"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "position": {
+          "enum": [
+            "top",
+            "bottom"
+          ]
+        },
+        "style": {
+          "enum": ["banner", "compact"]
+        },
+        "align": {
+          "enum": ["left", "center", "right"]
+        },
+        "startMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "endMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        }
+      },
+      "additionalProperties": false
+    },
+    "shot": {
+      "type": "object",
+      "required": [
+        "id",
+        "take",
+        "actionMs",
+        "result"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "take": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "actionMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "actionEvidence": {
+          "type": "object",
+          "required": ["method", "sourceStartMs", "sourceEndMs"],
+          "properties": {
+            "method": { "enum": ["aligned-input", "decoded-transition", "frame-review"] },
+            "sourceStartMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+            "sourceEndMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+            "region": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0, "maximum": 8192 },
+              "minItems": 4,
+              "maxItems": 4
+            }
+          },
+          "additionalProperties": false
+        },
+        "result": {
+          "type": "object",
+          "required": [
+            "startMs",
+            "endMs",
+            "region",
+            "method"
+          ],
+          "properties": {
+            "startMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 86400000
+            },
+            "endMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400000
+            },
+            "region": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8192
+              },
+              "minItems": 4,
+              "maxItems": 4
+            },
+            "method": {
+              "const": "frame-review"
+            }
+          },
+          "additionalProperties": false
+        },
+        "fit": {
+          "enum": [
+            "pad",
+            "cover"
+          ]
+        },
+        "holdMs": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 30000
+        },
+        "speed": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 2
+        },
+        "trim": {
+          "$ref": "#/$defs/span"
+        },
+        "reuseReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "protect": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/region"
+          },
+          "minItems": 0,
+          "maxItems": 64
+        },
+        "redactions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/region"
+          },
+          "minItems": 0,
+          "maxItems": 64
+        },
+        "highlights": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/highlight"
+          },
+          "minItems": 0,
+          "maxItems": 64
+        },
+        "captions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/caption"
+          },
+          "minItems": 0,
+          "maxItems": 64
+        },
+        "events": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        },
+        "focus": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8191
+          }
+        },
+        "camera": {
+          "description": "Ordered camera keyframes starting at zero. The last pose holds through the shot.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {"$ref": "#/$defs/cameraKeyframe"}
+        },
+        "cameraTimeline": {
+          "description": "Use the same camera clock across shots in the output.",
+          "type": "object",
+          "required": ["startMs", "durationMs"],
+          "additionalProperties": false,
+          "properties": {
+            "startMs": {"type": "integer", "minimum": 0, "maximum": 29999},
+            "durationMs": {"type": "integer", "minimum": 1, "maximum": 30000}
+          }
+        },
+        "resultStillFrames": {
+          "description": "Additional output frames held on the last verified result frame of an explicit trim.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 899
+        }
+      },
+      "additionalProperties": false
+    },
+    "variant": {
+      "type": "object",
+      "required": [
+        "shots",
+        "poster"
+      ],
+      "properties": {
+        "duration": { "type": "number", "minimum": 15, "maximum": 30 },
+        "fps": { "type": "integer", "minimum": 1, "maximum": 30 },
+        "shots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/shot"
+          },
+          "minItems": 1,
+          "maxItems": 24
+        },
+        "poster": {
+          "type": "object",
+          "required": [
+            "shot"
+          ],
+          "oneOf": [
+            { "required": ["sourceMs"] },
+            { "required": ["outputFrame"] }
+          ],
+          "properties": {
+            "shot": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "sourceMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 86400000
+            },
+            "outputFrame": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 899
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "point": {
+      "type": "object",
+      "required": [
+        "x",
+        "y"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "type",
+        "sourceMs",
+        "uncertaintyMs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "click",
+            "double_click",
+            "drag",
+            "scroll",
+            "shortcut"
+          ]
+        },
+        "sourceMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncertaintyMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "position": {
+          "$ref": "#/$defs/point"
+        },
+        "from": {
+          "$ref": "#/$defs/point"
+        },
+        "to": {
+          "$ref": "#/$defs/point"
+        }
+      }
+    }
+  }
+}
